@@ -477,10 +477,11 @@ def build_custom_sheet_print_html(
     """
     Builds a clean printable sheet with:
       - Centered header: RAUT ENTERPRISES
-      - Second line: Vehicle No. line + centered larger blank checkbox between line and Date + Date field
+      - Second line: Extended Vehicle No. line near checkbox + centered larger blank checkbox + Date field
       - Optional user-defined heading (if typed)
-      - Table 1 with numbered rows (1..N) plus 1 extra bottom row where 'Labour Work'
-        prints in the Description column.
+      - Table 1 with numbered rows (1..N)
+      - 'Labour Work' printed in the blank space between the two tables
+      - Lower table with user-configurable row count
     """
     heading_txt = str(custom_heading if custom_heading is not None else "").strip()
     heading_html = (
@@ -544,17 +545,7 @@ def build_custom_sheet_print_html(
         )
         sr_counter += 1
 
-    # 1 extra row at the bottom of Table 1 with 'Labour Work' in the Description column
-    labour_work_row_html = f"""
-            <tr class="labour-work-row">
-                <td class="col-sr">{sr_counter}</td>
-                <td class="col-desc col-labour-label">Labour Work</td>
-                <td class="col-qty">&nbsp;</td>
-                {blank_ex_cells}
-            </tr>
-    """
-
-    lower_rows_num = max(5, min(6, int(lower_rows_count or 6)))
+    lower_rows_num = max(0, min(30, int(lower_rows_count if lower_rows_count is not None else 6)))
     lower_items = _parse_lower_rows_from_desc(description_text)
     lower_tr_html = []
     for idx_r in range(lower_rows_num):
@@ -570,7 +561,11 @@ def build_custom_sheet_print_html(
             """
         )
 
-    gap_row_html = f'<tr class="table-split-gap"><td colspan="{total_upper_cols}"></td></tr>'
+    between_tables_labour_html = f"""
+            <tr class="between-tables-labour-row">
+                <td colspan="{total_upper_cols}" class="between-tables-labour-cell">Labour Work</td>
+            </tr>
+    """
 
     print_script = (
         """
@@ -634,7 +629,7 @@ def build_custom_sheet_print_html(
             display: flex;
             justify-content: space-between;
             align-items: center;
-            gap: 16px;
+            gap: 10px;
             border-bottom: 2px solid #334155;
             padding-bottom: 8px;
             margin-bottom: 12px;
@@ -649,7 +644,7 @@ def build_custom_sheet_print_html(
         }}
         .vhno-line {{
             display: inline-block;
-            width: 215px;
+            width: 285px;
             border-bottom: 1.5px solid #334155;
             margin-left: 6px;
         }}
@@ -658,7 +653,7 @@ def build_custom_sheet_print_html(
             display: flex;
             justify-content: center;
             align-items: center;
-            padding: 0 12px;
+            padding: 0 8px;
         }}
         .vhno-checkbox {{
             display: inline-block;
@@ -705,11 +700,6 @@ def build_custom_sheet_print_html(
             text-align: center;
             font-weight: 600;
         }}
-        .col-labour-label {{
-            font-weight: 700;
-            color: #0f172a;
-            background: #f8fafc;
-        }}
         .col-desc {{
             width: 68%;
         }}
@@ -720,20 +710,21 @@ def build_custom_sheet_print_html(
         .col-extra {{
             text-align: left;
         }}
-        tr.pen-row td,
-        tr.labour-work-row td {{
+        tr.pen-row td {{
             height: 34px;
             background: #ffffff;
         }}
-        tr.labour-work-row td.col-labour-label {{
-            background: #f8fafc;
-        }}
-        tr.table-split-gap td {{
-            height: 14px;
-            padding: 0;
+        tr.between-tables-labour-row td.between-tables-labour-cell {{
             border-left: none !important;
             border-right: none !important;
+            border-top: 1px solid #475569;
+            border-bottom: 1px solid #475569;
             background: #ffffff;
+            padding: 8px 4px;
+            font-size: 13px;
+            font-weight: 700;
+            color: #0f172a;
+            text-align: left;
         }}
         tr.lower-row td {{
             height: 34px;
@@ -771,8 +762,7 @@ def build_custom_sheet_print_html(
         </thead>
         <tbody>
             {"".join(filled_rows)}
-            {labour_work_row_html}
-            {gap_row_html}
+            {between_tables_labour_html}
             {"".join(lower_tr_html)}
         </tbody>
     </table>
@@ -799,8 +789,8 @@ def render_inline_custom_sheet_print_panel(
         lower_rows_count=lower_rows_count,
         auto_print=False,
     )
-    row_count = max(int(blank_rows_count or 0), len(df) if df is not None else 0, 6) + int(lower_rows_count or 6) + 1
-    frame_h = min(1350, max(450, row_count * 36 + 260))
+    row_count = max(int(blank_rows_count or 0), len(df) if df is not None else 0, 6) + int(lower_rows_count or 6) + 2
+    frame_h = min(1600, max(450, row_count * 36 + 260))
     html(doc_html, height=frame_h, scrolling=True)
 
 
@@ -3020,8 +3010,8 @@ else:
         with c_h3:
             lower_rows_count = st.number_input(
                 "📋 Neeche Table Rows",
-                min_value=5,
-                max_value=6,
+                min_value=0,
+                max_value=30,
                 value=6,
                 step=1,
                 key=f"lower_rows_count_{active_page_id}",
@@ -3035,13 +3025,13 @@ else:
                 "col_a": str(item_l.get("col_a") or ""),
                 "col_b": str(item_l.get("col_b") or ""),
             })
-        lower_df_init = pd.DataFrame(lower_init_list)
+        lower_df_init = pd.DataFrame(lower_init_list, columns=["col_a", "col_b"])
 
         edited_lower_df = st.data_editor(
             lower_df_init,
             use_container_width=True,
             num_rows="fixed",
-            height=240,
+            height=min(480, max(120, int(lower_rows_count) * 38 + 45)),
             column_config={
                 "col_a": st.column_config.TextColumn("Bada Column", width="large"),
                 "col_b": st.column_config.TextColumn("Chota Column", width="small"),
