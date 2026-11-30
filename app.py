@@ -237,14 +237,14 @@ def record_download_history(item_name, barcode_id, username):
         pass
 
 def inject_print_css():
-    """Hides non-sheet Streamlit UI/headings on Ctrl+P while keeping sticker sheet iframe visible."""
+    """Hides non-sheet Streamlit UI on print while keeping printable sheet cards visible."""
     st.markdown(
         """
         <style>
         @media print {
             @page {
                 size: A4 portrait;
-                margin: 0;
+                margin: 10mm;
             }
             [data-testid="stSidebar"],
             [data-testid="stHeader"],
@@ -260,10 +260,13 @@ def inject_print_css():
             .stButton,
             .stDownloadButton,
             .stTextInput,
+            .stTextArea,
             .stNumberInput,
             .stSelectbox,
             .stRadio,
-            .stTabs {
+            .stTabs,
+            [data-testid="stDataFrame"],
+            [data-testid="stExpander"] {
                 display: none !important;
             }
             [data-testid="stMain"],
@@ -273,8 +276,8 @@ def inject_print_css():
             [data-testid="stVerticalBlock"],
             .element-container,
             .stHtml {
-                width: 210mm !important;
-                max-width: 210mm !important;
+                width: 100% !important;
+                max-width: 100% !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 border: none !important;
@@ -283,23 +286,63 @@ def inject_print_css():
             }
             iframe {
                 display: block !important;
-                width: 210mm !important;
-                height: 294mm !important;
-                max-height: 294mm !important;
+                width: 100% !important;
                 border: none !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 background: #ffffff !important;
-                page-break-inside: avoid !important;
-                break-inside: avoid !important;
-                page-break-after: avoid !important;
-                break-after: avoid !important;
             }
         }
         </style>
         """,
         unsafe_allow_html=True,
     )
+
+def _extract_live_editor_df(page_id, db_df):
+    """Merges any unsaved edits from Streamlit data_editor session state safely."""
+    editor_key = f"manual_excel_table_{page_id}"
+    state_val = st.session_state.get(editor_key)
+    if not isinstance(state_val, dict):
+        return db_df.copy()
+
+    df_out = db_df.copy().reset_index(drop=True)
+    edited_rows = state_val.get("edited_rows") or {}
+    for row_idx_str, changes in edited_rows.items():
+        try:
+            r_idx = int(row_idx_str)
+            if 0 <= r_idx < len(df_out) and isinstance(changes, dict):
+                for col_name, new_val in changes.items():
+                    if col_name in df_out.columns:
+                        df_out.at[r_idx, col_name] = new_val
+        except (ValueError, TypeError):
+            continue
+
+    deleted_rows = state_val.get("deleted_rows") or []
+    valid_del = []
+    for d_idx in deleted_rows:
+        try:
+            idx_int = int(d_idx)
+            if 0 <= idx_int < len(df_out):
+                valid_del.append(idx_int)
+        except (ValueError, TypeError):
+            continue
+    if valid_del:
+        df_out = df_out.drop(index=valid_del).reset_index(drop=True)
+
+    added_rows = state_val.get("added_rows") or []
+    for offset, add_dict in enumerate(added_rows):
+        if isinstance(add_dict, dict):
+            next_id = int(df_out["id"].max()) + 1 + offset if (not df_out.empty and "id" in df_out.columns and df_out["id"].notna().any()) else (len(df_out) + 1 + offset)
+            new_row = {
+                "id": next_id,
+                "product": add_dict.get("product", ""),
+                "history_note": add_dict.get("history_note", ""),
+                "price": add_dict.get("price", ""),
+                "extra_info": add_dict.get("extra_info", ""),
+            }
+            df_out = pd.concat([df_out, pd.DataFrame([new_row])], ignore_index=True)
+
+    return df_out
 
 def build_custom_sheet_print_html(page_title, df, description_text, auto_print=False):
     """Builds a clean A4-friendly printable document containing the table and description."""
@@ -465,7 +508,7 @@ def build_custom_sheet_print_html(page_title, df, description_text, auto_print=F
 </head>
 <body>
     <div class="no-print-bar">
-        <button type="button" class="btn-print-now" onclick="window.print()">🖨️ Print Sheet</button>
+        <button type="button" class="btn-print-now" onclick="window.print()">🖨️ Print / Xerox Now</button>
     </div>
     <div class="sheet-header">
         <h1>{safe_title}</h1>
@@ -494,58 +537,12 @@ def build_custom_sheet_print_html(page_title, df, description_text, auto_print=F
 </body>
 </html>"""
 
-def render_print_custom_sheet_button(page_title, df, description_text, key_suffix="sheet_print"):
-    """Renders a Print Sheet button that opens a dedicated print window for table + description."""
-    doc_html = build_custom_sheet_print_html(page_title, df, description_text, auto_print=True)
-    payload_json = json.dumps(doc_html)
-    comp_html = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-    <meta charset="utf-8" />
-    <style>
-        body {{
-            margin: 0;
-            padding: 0;
-            background: transparent;
-            font-family: 'Segoe UI', Arial, sans-serif;
-        }}
-        .print-btn {{
-            width: 100%;
-            background: #16a34a;
-            color: #ffffff;
-            border: none;
-            border-radius: 8px;
-            padding: 8px 14px;
-            font-size: 14px;
-            font-weight: 600;
-            cursor: pointer;
-            line-height: 1.5;
-        }}
-        .print-btn:hover {{
-            background: #15803d;
-        }}
-    </style>
-    </head>
-    <body>
-        <button type="button" class="print-btn" onclick="openSheetPrint_{key_suffix}()">🖨️ Print Sheet</button>
-        <script>
-            const sheetDocHtml_{key_suffix} = {payload_json};
-            function openSheetPrint_{key_suffix}() {{
-                const win = window.open("", "_blank", "width=900,height=1050");
-                if (!win) {{
-                    alert("Browser ne popup block kiya hai. Please allow popups ya Download Print Sheet (.html) use karein.");
-                    return;
-                }}
-                win.document.open();
-                win.document.write(sheetDocHtml_{key_suffix});
-                win.document.close();
-            }}
-        </script>
-    </body>
-    </html>
-    """
-    html(comp_html, height=44)
+def render_inline_custom_sheet_print_panel(page_title, df, description_text):
+    """Renders an inline printable sheet card directly on the page (no popup required)."""
+    doc_html = build_custom_sheet_print_html(page_title, df, description_text, auto_print=False)
+    row_count = len(df) if df is not None and not df.empty else 1
+    frame_h = min(1100, max(340, row_count * 38 + 250))
+    html(doc_html, height=frame_h, scrolling=True)
 
 def _load_font(size_px, bold=True):
     font_paths = (
@@ -2199,6 +2196,9 @@ if "logged_in" not in st.session_state:
 if "active_custom_page_id" not in st.session_state:
     st.session_state.active_custom_page_id = None
 
+if "show_custom_sheet_print_view" not in st.session_state:
+    st.session_state.show_custom_sheet_print_view = False
+
 if "generated_preview_item" not in st.session_state:
     st.session_state.generated_preview_item = None
 
@@ -2389,7 +2389,9 @@ else:
                 key="custom_page_selector",
             )
             active_page_id = page_map[selected_page_name]
-            st.session_state.active_custom_page_id = active_page_id
+            if st.session_state.active_custom_page_id != active_page_id:
+                st.session_state.active_custom_page_id = active_page_id
+                st.session_state.show_custom_sheet_print_view = False
 
         with col_p_add:
             with st.form("create_new_custom_page_form", clear_on_submit=True):
@@ -2409,6 +2411,7 @@ else:
                             conn.commit()
                             conn.close()
                             st.session_state.active_custom_page_id = new_pid
+                            st.session_state.show_custom_sheet_print_view = False
                             log_activity(st.session_state.username, "CREATE_SHEET_PAGE", f"Created sheet page: {clean_p}")
                             st.success(f"✅ Naya page '{clean_p}' ban gaya!")
                             st.rerun()
@@ -2428,6 +2431,7 @@ else:
                     conn.commit()
                     conn.close()
                     st.session_state.active_custom_page_id = None
+                    st.session_state.show_custom_sheet_print_view = False
                     log_activity(st.session_state.username, "DELETE_SHEET_PAGE", f"Deleted sheet page: {selected_page_name}")
                     st.success("✅ Page delete ho gaya!")
                     st.rerun()
@@ -2500,12 +2504,9 @@ else:
             )
 
         with col_t3:
-            render_print_custom_sheet_button(
-                page_title=selected_page_name,
-                df=edited_df,
-                description_text=curr_desc,
-                key_suffix=f"sheet_print_{active_page_id}",
-            )
+            if st.button("🖨️ Print Sheet", key=f"open_sheet_print_{active_page_id}"):
+                st.session_state.show_custom_sheet_print_view = not st.session_state.show_custom_sheet_print_view
+                st.rerun()
 
         with col_t4:
             if st.button("🗑️ Clear All Rows", key=f"clr_rows_{active_page_id}"):
@@ -2597,9 +2598,10 @@ else:
                 st.rerun()
 
         with col_d_print:
+            live_df_for_dl = _extract_live_editor_df(active_page_id, sheet_df)
             printable_sheet_html = build_custom_sheet_print_html(
                 page_title=selected_page_name,
-                df=edited_df,
+                df=live_df_for_dl,
                 description_text=desc_input,
                 auto_print=False,
             )
@@ -2610,6 +2612,16 @@ else:
                 file_name=f"{safe_fname}_print.html",
                 mime="text/html",
                 key=f"dl_print_html_{active_page_id}",
+            )
+
+        if st.session_state.show_custom_sheet_print_view:
+            st.markdown("---")
+            st.subheader("🖨️ Printable Sheet Preview (Table + Description)")
+            live_df_for_print = _extract_live_editor_df(active_page_id, sheet_df)
+            render_inline_custom_sheet_print_panel(
+                page_title=selected_page_name,
+                df=live_df_for_print,
+                description_text=desc_input,
             )
 
     # --- FOLDER 1: NORMAL APP BARCODES (STORAGE, PRINT 24-STICKER, CREATE, EDIT/DELETE) ---
