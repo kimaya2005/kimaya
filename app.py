@@ -477,7 +477,7 @@ def build_custom_sheet_print_html(
     """
     Builds a clean printable sheet with:
       - Centered header: RAUT ENTERPRISES
-      - Second line: Left side longer Vehicle No. field + blank checkbox + Right side Date field
+      - Second line: Vehicle No. line + spaced larger blank checkbox in middle + Date field
       - Optional user-defined heading (if typed)
       - Table 1 with numbered rows (1..N) plus 1 extra bottom row where 'Labour Work'
         prints in the Description column.
@@ -633,14 +633,19 @@ def build_custom_sheet_print_html(
         .sub-meta-line {{
             display: flex;
             justify-content: space-between;
-            align-items: flex-end;
-            gap: 20px;
+            align-items: center;
+            gap: 24px;
             border-bottom: 2px solid #334155;
             padding-bottom: 8px;
             margin-bottom: 12px;
             font-size: 13px;
             font-weight: 700;
             color: #0f172a;
+        }}
+        .meta-left-group {{
+            display: inline-flex;
+            align-items: flex-end;
+            white-space: nowrap;
         }}
         .meta-field {{
             display: inline-flex;
@@ -649,24 +654,25 @@ def build_custom_sheet_print_html(
         }}
         .vhno-line {{
             display: inline-block;
-            width: 250px;
+            width: 220px;
             border-bottom: 1.5px solid #334155;
-            margin-left: 4px;
+            margin-left: 6px;
         }}
         .vhno-checkbox {{
             display: inline-block;
-            width: 15px;
-            height: 15px;
-            border: 1.5px solid #334155;
-            margin-left: 10px;
-            margin-bottom: 1px;
+            width: 20px;
+            height: 20px;
+            border: 1.8px solid #334155;
+            margin-left: 34px;
+            margin-right: 34px;
             background: #ffffff;
+            flex-shrink: 0;
         }}
         .date-line {{
             display: inline-block;
             width: 120px;
             border-bottom: 1.5px solid #334155;
-            margin-left: 4px;
+            margin-left: 6px;
         }}
         .sheet-heading {{
             font-size: 16px;
@@ -749,7 +755,10 @@ def build_custom_sheet_print_html(
     </div>
     <div class="company-brand-center">Raut Enterprises</div>
     <div class="sub-meta-line">
-        <div class="meta-field">Vehicle No.: <span class="vhno-line">&nbsp;</span><span class="vhno-checkbox"></span></div>
+        <div class="meta-left-group">
+            <span class="meta-field">Vehicle No.: <span class="vhno-line">&nbsp;</span></span>
+            <span class="vhno-checkbox"></span>
+        </div>
         <div class="meta-field">Date: <span class="date-line">&nbsp;</span></div>
     </div>
     {heading_html}
