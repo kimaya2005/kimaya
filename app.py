@@ -328,33 +328,38 @@ def _load_font(size_px, bold=True):
     except TypeError:
         return ImageFont.load_default()
 
-def _draw_fitted_bold_text(draw, text, x, y, max_w, font_size_px, fill="#000000"):
-    """Draws bold text fitted inside max_w and returns drawn width and height."""
+def _draw_fitted_text(draw, text, x, y, max_w, font_size_px, bold=True, fill="#000000", align="left"):
+    """Draws fitted text inside max_w and returns (drawn_w, drawn_h)."""
     txt = str(text or "").strip()
-    if not txt or max_w <= 10:
+    if not txt or max_w <= 6:
         return 0, 0
     curr_size = font_size_px
-    font = _load_font(curr_size, bold=True)
+    font = _load_font(curr_size, bold=bold)
     bbox = draw.textbbox((0, 0), txt, font=font)
     while (bbox[2] - bbox[0]) > max_w and curr_size > 14:
         curr_size -= 2
-        font = _load_font(curr_size, bold=True)
+        font = _load_font(curr_size, bold=bold)
         bbox = draw.textbbox((0, 0), txt, font=font)
-    while (bbox[2] - bbox[0]) > max_w and len(txt) > 3:
+    truncated = False
+    while (bbox[2] - bbox[0]) > max_w and len(txt) > 2:
         txt = txt[:-1]
+        truncated = True
         bbox = draw.textbbox((0, 0), txt + "…", font=font)
-    if txt != str(text or "").strip():
+    if truncated:
         txt = txt + "…"
         bbox = draw.textbbox((0, 0), txt, font=font)
-    draw.text((x, y), txt, fill=fill, font=font)
-    return bbox[2] - bbox[0], bbox[3] - bbox[1]
+    dw = bbox[2] - bbox[0]
+    dh = bbox[3] - bbox[1]
+    draw_x = (x + max_w - dw) if align == "right" else x
+    draw.text((draw_x, y), txt, fill=fill, font=font)
+    return dw, dh
 
-def _render_scannable_bars_only(barcode_text, scale=4):
+def _render_scannable_bars_only(barcode_text, scale=4, height_mm=14.0, width_mm=0.36):
     """Generates clean, high-contrast Code128 bars without overlapping text."""
     writer_options = {
-        "module_width": 0.36 * scale,
-        "module_height": 14.0 * scale,
-        "quiet_zone": 5 * scale,
+        "module_width": width_mm * scale,
+        "module_height": height_mm * scale,
+        "quiet_zone": 4 * scale,
         "write_text": False,
     }
     rv = BytesIO()
@@ -432,9 +437,13 @@ def generate_vendor_custom_sticker(
     company_name="",
 ):
     """
-    Generates a clean, scannable sticker sized for 105mm x 70mm (A4-8 sheet, 2x4)
-    with manually entered barcode number and optional fields (HSN Code, Quantity,
-    Company Name printed in bold whenever provided).
+    Generates a systematic label sized for 105mm x 70mm (A4-8 sheet, 2x4) modeled
+    after genuine parts labels:
+      - Top: Main scannable barcode
+      - Row 1: Bold Qty (left) + Bold Main Barcode/Part ID (center-left)
+      - Row 2: Origin / HSN / MRP (left) + Bold SKU/Batch/Date (right)
+      - Row 3: Secondary scannable barcode + Bold Batch/Serial (left) + Bold Company Name (right)
+    Optional HSN Code, Quantity, and Company Name print in BOLD whenever provided.
     """
     scale = 2
     target_w = 1050 * scale
@@ -442,137 +451,171 @@ def generate_vendor_custom_sticker(
     img = Image.new("RGB", (target_w, target_h), "white")
     draw = ImageDraw.Draw(img)
 
-    font_sku = _load_font(32 * scale, bold=True)
-    font_meta = _load_font(22 * scale, bold=True)
-    font_mrp = _load_font(24 * scale, bold=True)
-    font_code = _load_font(28 * scale, bold=True)
-    font_serial = _load_font(22 * scale, bold=True)
+    pad_x = 34 * scale
+    usable_w = target_w - (pad_x * 2)
+    y_curr = 24 * scale
 
-    pad_x = 28 * scale
-    y_top = 18 * scale
+    bc_main = str(barcode_no).strip()
+    qty_val = str(quantity_text or "").strip()
+    net_val = str(net_qty or "").strip()
+    hsn_val = str(hsn_code or "").strip()
+    comp_val = str(company_name or "").strip()
+    sku_val = str(sku_code or "").strip()
+    batch_val = str(batch_code or "").strip()
+    mrp_val = str(mrp_text or "").strip()
+    ser_val = str(serial_code or "").strip()
 
-    company_clean = str(company_name or "").strip()
-    hsn_clean = str(hsn_code or "").strip()
-    qty_clean = str(quantity_text or "").strip()
-    sku_clean = str(sku_code or "").strip()
-    batch_clean = str(batch_code or "").strip()
-    net_clean = str(net_qty or "").strip()
-    mrp_raw = str(mrp_text or "").strip()
-    serial_clean = str(serial_code or "").strip()
+    # 1. Top Main Barcode
+    top_bar_h = 145 * scale
+    main_bars = _render_scannable_bars_only(bc_main, scale=scale, height_mm=15.0, width_mm=0.40)
+    mw, mh = main_bars.size
+    max_top_w = int(usable_w * 0.68)
+    ratio_top = min(max_top_w / max(1, mw), top_bar_h / max(1, mh))
+    new_mw = max(1, int(mw * ratio_top))
+    new_mh = max(1, int(mh * ratio_top))
+    resized_main_bars = main_bars.resize((new_mw, new_mh), Image.Resampling.LANCZOS)
+    img.paste(resized_main_bars, (pad_x, y_curr))
+    y_curr += new_mh + 10 * scale
 
-    right_parts = []
-    if batch_clean:
-        right_parts.append(batch_clean)
-    if net_clean:
-        right_parts.append(net_clean)
-    if qty_clean:
-        qty_display = qty_clean if "qty" in qty_clean.lower() else f"Qty: {qty_clean}"
-        right_parts.append(qty_display)
-    right_str = "   ".join(right_parts)
+    # 2. Primary Bold Line: Left Qty (if provided) + Bold Main Barcode ID
+    qty_display = ""
+    if qty_val:
+        qty_display = qty_val
+    elif net_val:
+        qty_display = net_val
 
-    right_w = 0
-    right_h = 0
-    if right_str:
-        rb = draw.textbbox((0, 0), right_str, font=font_meta)
-        right_w = rb[2] - rb[0]
-        right_h = rb[3] - rb[1]
-        draw.text((target_w - pad_x - right_w, y_top + 4 * scale), right_str, fill="#000000", font=font_meta)
-
-    sku_h = 0
-    if sku_clean:
-        max_sku_w = max(140 * scale, target_w - right_w - (pad_x * 2) - 20 * scale)
-        sku_w, sku_h = _draw_fitted_bold_text(
+    id_x = pad_x
+    row1_h = 54 * scale
+    if qty_display:
+        qw, qh = _draw_fitted_text(
             draw,
-            sku_clean.upper(),
+            qty_display,
             pad_x,
-            y_top,
-            max_sku_w,
-            32 * scale,
+            y_curr,
+            130 * scale,
+            46 * scale,
+            bold=True,
             fill="#000000",
         )
+        id_x = pad_x + max(qw + 22 * scale, 90 * scale)
+        row1_h = max(row1_h, qh)
 
-    y_cursor = y_top + max(sku_h, right_h) + 10 * scale
+    _, id_h = _draw_fitted_text(
+        draw,
+        bc_main.upper(),
+        id_x,
+        y_curr - 2 * scale,
+        usable_w - (id_x - pad_x),
+        52 * scale,
+        bold=True,
+        fill="#000000",
+    )
+    y_curr += max(row1_h, id_h) + 14 * scale
 
-    # Optional HSN Code and Company Name in BOLD when entered
-    meta_bold_parts = []
-    if hsn_clean:
-        hsn_disp = hsn_clean if "hsn" in hsn_clean.lower() else f"HSN: {hsn_clean}"
-        meta_bold_parts.append(hsn_disp.upper())
-    if company_clean:
-        meta_bold_parts.append(company_clean.upper())
+    # 3. Secondary Info Row: Left (HSN / MRP / Net if not already used) + Right (Bold SKU / Batch)
+    left_sec_parts = []
+    if hsn_val:
+        left_sec_parts.append(hsn_val if "hsn" in hsn_val.lower() else f"HSN {hsn_val}")
+    if qty_val and net_val and net_val != qty_val:
+        left_sec_parts.append(net_val)
+    if mrp_val:
+        left_sec_parts.append(mrp_val if "mrp" in mrp_val.lower() else f"MRP Rs.{mrp_val}")
 
-    if meta_bold_parts:
-        bold_line_str = "  |  ".join(meta_bold_parts)
-        _, b_h = _draw_fitted_bold_text(
+    right_sec_parts = []
+    if sku_val:
+        right_sec_parts.append(sku_val)
+    if batch_val and not ser_val:
+        right_sec_parts.append(batch_val)
+
+    left_sec_str = "   ".join(left_sec_parts)
+    right_sec_str = "   ".join(right_sec_parts)
+
+    sec_h = 0
+    if right_sec_str:
+        _, rw_h = _draw_fitted_text(
             draw,
-            bold_line_str,
+            right_sec_str,
             pad_x,
-            y_cursor,
-            target_w - (pad_x * 2),
+            y_curr + 4 * scale,
+            int(usable_w * 0.56),
+            34 * scale,
+            bold=True,
+            fill="#000000",
+            align="right",
+        )
+        sec_h = max(sec_h, rw_h)
+
+    if left_sec_str:
+        _, lw_h = _draw_fitted_text(
+            draw,
+            left_sec_str,
+            pad_x,
+            y_curr + 6 * scale,
+            int(usable_w * 0.42),
             24 * scale,
+            bold=bool(hsn_val),
             fill="#000000",
+            align="left",
         )
-        y_cursor += b_h + 10 * scale
+        sec_h = max(sec_h, lw_h)
 
-    if mrp_raw:
-        mrp_clean = mrp_raw
-        if "mrp" not in mrp_clean.lower():
-            mrp_clean = f"MRP Rs. {mrp_clean} (Incl.of all taxes)"
-        _, m_h = _draw_fitted_bold_text(
+    if sec_h > 0:
+        y_curr += sec_h + 24 * scale
+    else:
+        y_curr += 16 * scale
+
+    # 4. Bottom Systematic Row: Small Barcode + Bold Batch/Serial (left) + Bold Company Name (right)
+    bot_code_val = batch_val or ser_val or sku_val or ""
+    bot_h = max(110 * scale, target_h - y_curr - 22 * scale)
+
+    small_bars = _render_scannable_bars_only(
+        bc_main,
+        scale=scale,
+        height_mm=11.0,
+        width_mm=0.34,
+    )
+    sb_w, sb_h = small_bars.size
+    max_sb_w = 240 * scale
+    ratio_sb = min(max_sb_w / max(1, sb_w), (bot_h * 0.85) / max(1, sb_h))
+    new_sb_w = max(1, int(sb_w * ratio_sb))
+    new_sb_h = max(1, int(sb_h * ratio_sb))
+    resized_small_bars = small_bars.resize((new_sb_w, new_sb_h), Image.Resampling.LANCZOS)
+    img.paste(resized_small_bars, (pad_x, y_curr + max(0, (bot_h - new_sb_h) // 2)))
+
+    code_start_x = pad_x + new_sb_w + 18 * scale
+    comp_max_w = int(usable_w * 0.46) if comp_val else 0
+    code_avail_w = max(80 * scale, (target_w - pad_x - comp_max_w - 16 * scale) - code_start_x)
+
+    if bot_code_val:
+        code_font = _load_font(34 * scale, bold=True)
+        cb = draw.textbbox((0, 0), bot_code_val, font=code_font)
+        ch = cb[3] - cb[1]
+        _draw_fitted_text(
             draw,
-            mrp_clean,
-            pad_x,
-            y_cursor,
-            target_w - (pad_x * 2),
-            24 * scale,
+            bot_code_val,
+            code_start_x,
+            y_curr + max(0, (bot_h - ch) // 2),
+            code_avail_w,
+            34 * scale,
+            bold=True,
             fill="#000000",
+            align="left",
         )
-        y_cursor += m_h + 12 * scale
 
-    serial_h = 0
-    if serial_clean:
-        ser_b = draw.textbbox((0, 0), serial_clean, font=font_serial)
-        serial_h = (ser_b[3] - ser_b[1]) + 10 * scale
-
-    bc_str = str(barcode_no).strip()
-    code_b = draw.textbbox((0, 0), bc_str, font=font_code)
-    code_h = (code_b[3] - code_b[1]) + 12 * scale
-
-    bars_area_h = max(80 * scale, target_h - y_cursor - code_h - serial_h - 14 * scale)
-    bars_img = _render_scannable_bars_only(bc_str, scale=scale)
-    bw, bh = bars_img.size
-
-    bars_area_w = target_w - (pad_x * 2)
-    ratio = min(bars_area_w / max(1, bw), bars_area_h / max(1, bh))
-    new_bw = max(1, int(bw * ratio))
-    new_bh = max(1, int(bh * ratio))
-    resized_bars = bars_img.resize((new_bw, new_bh), Image.Resampling.LANCZOS)
-
-    bc_x = (target_w - new_bw) // 2
-    bc_y = y_cursor + max(0, (bars_area_h - new_bh) // 2)
-    img.paste(resized_bars, (bc_x, bc_y))
-
-    code_w = code_b[2] - code_b[0]
-    code_x = max(pad_x, (target_w - code_w) // 2)
-    code_y = bc_y + new_bh + 6 * scale
-    draw.text((code_x, code_y), bc_str, fill="#000000", font=font_code)
-
-    if serial_clean:
-        ser_y = min(
-            target_h - serial_h - 8 * scale,
-            code_y + (code_b[3] - code_b[1]) + 8 * scale,
-        )
-        ser_b = draw.textbbox((0, 0), serial_clean, font=font_serial)
-        sw = ser_b[2] - ser_b[0]
-        ser_x = max(pad_x, (target_w - sw) // 2)
-        _draw_fitted_bold_text(
+    if comp_val:
+        comp_font = _load_font(36 * scale, bold=True)
+        cpb = draw.textbbox((0, 0), comp_val.upper(), font=comp_font)
+        cph = cpb[3] - cpb[1]
+        _draw_fitted_text(
             draw,
-            serial_clean,
-            ser_x,
-            ser_y,
-            target_w - (pad_x * 2),
-            22 * scale,
+            comp_val.upper(),
+            target_w - pad_x - comp_max_w,
+            y_curr + max(0, (bot_h - cph) // 2),
+            comp_max_w,
+            36 * scale,
+            bold=True,
             fill="#000000",
+            align="right",
         )
 
     final_img = img.resize((target_w // scale, target_h // scale), Image.Resampling.LANCZOS)
@@ -2750,17 +2793,17 @@ else:
             with st.form("vendor_custom_barcode_form"):
                 v_barcode = st.text_input(
                     "Barcode Number (Manual Entry)",
-                    placeholder="e.g. MIU801267 ya 8905253127653",
+                    placeholder="e.g. MIU801267",
                 )
                 c1, c2 = st.columns(2)
                 with c1:
-                    v_sku = st.text_input("Model / SKU Code (Optional)", placeholder="e.g. 20240808PY52")
-                    v_hsn = st.text_input("HSN Code (Optional — Bold Print)", placeholder="e.g. 8536")
-                    v_company = st.text_input("Company Name (Optional — Bold Print)", placeholder="e.g. Raut Enterprise")
+                    v_qty = st.text_input("Quantity (Optional — Bold Print)", placeholder="e.g. 1")
+                    v_hsn = st.text_input("HSN Code (Optional — Bold Print)", placeholder="e.g. 8483")
+                    v_company = st.text_input("Company Name (Optional — Bold Print)", placeholder="e.g. JOHN DEERE")
                 with c2:
-                    v_qty = st.text_input("Quantity (Optional — Bold Print)", placeholder="e.g. 10 PCS")
-                    v_batch = st.text_input("Batch / Lot Code (Optional)", placeholder="e.g. P0197")
-                    v_net = st.text_input("Net Qty / Code (Optional)", placeholder="e.g. 1 ya Net : 01 N")
+                    v_sku = st.text_input("Model / SKU / Date Code (Optional)", placeholder="e.g. 20240808PY52")
+                    v_batch = st.text_input("Batch / Lot / Code (Optional)", placeholder="e.g. P0197")
+                    v_net = st.text_input("Origin / Net Qty (Optional)", placeholder="e.g. JP Made in Japan")
 
                 c3, c4 = st.columns(2)
                 with c3:
@@ -3056,13 +3099,13 @@ else:
                     upd_bc = st.text_input("Barcode Number", value=str(curr_v["barcode_no"] or ""))
                     uc1, uc2 = st.columns(2)
                     with uc1:
-                        upd_sku = st.text_input("Model / SKU Code", value=str(curr_v["sku_code"] or ""))
+                        upd_qty = st.text_input("Quantity (Optional — Bold Print)", value=str(curr_v["quantity_text"] or ""))
                         upd_hsn = st.text_input("HSN Code (Optional — Bold Print)", value=str(curr_v["hsn_code"] or ""))
                         upd_company = st.text_input("Company Name (Optional — Bold Print)", value=str(curr_v["company_name"] or ""))
                     with uc2:
-                        upd_qty = st.text_input("Quantity (Optional — Bold Print)", value=str(curr_v["quantity_text"] or ""))
-                        upd_batch = st.text_input("Batch / Lot Code", value=str(curr_v["batch_code"] or ""))
-                        upd_net = st.text_input("Net Qty / Code", value=str(curr_v["net_qty"] or ""))
+                        upd_sku = st.text_input("Model / SKU / Date Code", value=str(curr_v["sku_code"] or ""))
+                        upd_batch = st.text_input("Batch / Lot / Code", value=str(curr_v["batch_code"] or ""))
+                        upd_net = st.text_input("Origin / Net Qty", value=str(curr_v["net_qty"] or ""))
                     uc3, uc4 = st.columns(2)
                     with uc3:
                         upd_mrp = st.text_input("MRP / Price Info", value=str(curr_v["mrp_text"] or ""))
