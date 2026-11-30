@@ -477,10 +477,9 @@ def build_custom_sheet_print_html(
     """
     Builds a clean printable sheet with:
       - Centered header: RAUT ENTERPRISES
-      - Second line: Left side Date field + Right side Vehicle No. field
+      - Second line: Left side Vehicle No. field + Right side Date field
       - Optional user-defined heading (if typed)
-      - Main table: Sr. No. (small), Description (large), Quantity (medium), plus any extra column with values
-      - Lower table: 2 columns (1 large column + 1 small column) and 5-6 rows (default 6)
+      - Main table & lower table aligned on the same vertical split (82% left / 18% right)
     """
     heading_txt = str(custom_heading if custom_heading is not None else "").strip()
     heading_html = (
@@ -641,15 +640,15 @@ def build_custom_sheet_print_html(
         .meta-field {{
             white-space: nowrap;
         }}
-        .date-line {{
+        .vhno-line {{
             display: inline-block;
-            width: 130px;
+            width: 190px;
             border-bottom: 1.5px solid #334155;
             margin-left: 4px;
         }}
-        .vhno-line {{
+        .date-line {{
             display: inline-block;
-            width: 150px;
+            width: 120px;
             border-bottom: 1.5px solid #334155;
             margin-left: 4px;
         }}
@@ -662,7 +661,7 @@ def build_custom_sheet_print_html(
         table {{
             width: 100%;
             border-collapse: collapse;
-            margin-bottom: 16px;
+            margin-bottom: 14px;
             table-layout: fixed;
         }}
         th, td {{
@@ -687,7 +686,7 @@ def build_custom_sheet_print_html(
             width: 58%;
         }}
         .col-qty {{
-            width: 18%;
+            width: 14%;
             text-align: center;
         }}
         tr.pen-row td {{
@@ -701,10 +700,10 @@ def build_custom_sheet_print_html(
             height: 34px;
         }}
         .lower-table .col-big {{
-            width: 74%;
+            width: 82%;
         }}
         .lower-table .col-small {{
-            width: 26%;
+            width: 18%;
         }}
         @media print {{
             body {{
@@ -722,8 +721,8 @@ def build_custom_sheet_print_html(
     </div>
     <div class="company-brand-center">Raut Enterprises</div>
     <div class="sub-meta-line">
-        <div class="meta-field">Date: <span class="date-line">&nbsp;</span></div>
         <div class="meta-field">Vehicle No.: <span class="vhno-line">&nbsp;</span></div>
+        <div class="meta-field">Date: <span class="date-line">&nbsp;</span></div>
     </div>
     {heading_html}
     <table>
