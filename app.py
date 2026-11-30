@@ -185,7 +185,7 @@ def init_db():
     if not c.fetchone():
         c.execute(
             "INSERT INTO inventory (item_name, barcode_id, price, slot_category) VALUES (?, ?, ?, ?)",
-            ("10 no nut - 1/2 inch", "0000000000001", "₹50", "Hardware"),
+            ("10 no nut - 1/2 inch", "0000000000001", "500/-", "Hardware"),
         )
 
     conn.commit()
@@ -354,6 +354,17 @@ def _draw_fitted_text(draw, text, x, y, max_w, font_size_px, bold=True, fill="#0
     draw.text((draw_x, y), txt, fill=fill, font=font)
     return dw, dh
 
+def _format_price_slash(price_text):
+    """Formats price string as e.g. '500/-' or '₹500/-'."""
+    p = str(price_text or "").strip()
+    if not p:
+        return ""
+    if p.endswith("/-"):
+        return p
+    if p.endswith("/"):
+        return p + "-"
+    return f"{p}/-"
+
 def _render_scannable_bars_only(barcode_text, scale=4, height_mm=14.0, width_mm=0.36):
     """Generates clean, high-contrast Code128 bars without overlapping text."""
     writer_options = {
@@ -368,30 +379,66 @@ def _render_scannable_bars_only(barcode_text, scale=4, height_mm=14.0, width_mm=
     return Image.open(rv).convert("RGB")
 
 # Helper function: Clean professional sticker sized for 63.5mm x 33.9mm (24 stickers per A4 sheet, 3x8)
-def generate_custom_barcode_image(item_name, barcode_text):
+def generate_custom_barcode_image(item_name, barcode_text, price_text=""):
     scale = 4
     target_w = 635 * scale
     target_h = 339 * scale
     sticker_img = Image.new("RGB", (target_w, target_h), "white")
     draw = ImageDraw.Draw(sticker_img)
 
-    font_title = _load_font(26 * scale, bold=True)
+    pad_x = 18 * scale
+    usable_w = target_w - (pad_x * 2)
+
+    name_str = str(item_name or "").strip().upper()
+    price_str = _format_price_slash(price_text)
+
+    font_title = _load_font(24 * scale, bold=True)
+    font_price = _load_font(24 * scale, bold=True)
     font_code = _load_font(18 * scale, bold=True)
 
-    text_to_draw = f"{item_name.upper()}"
-    bbox = draw.textbbox((0, 0), text_to_draw, font=font_title)
-    text_w = bbox[2] - bbox[0]
-    if text_w > target_w - 36 * scale:
-        text_to_draw = text_to_draw[:26] + "..."
-        bbox = draw.textbbox((0, 0), text_to_draw, font=font_title)
-        text_w = bbox[2] - bbox[0]
+    text_y = 11 * scale
+    if price_str:
+        p_bbox = draw.textbbox((0, 0), price_str, font=font_price)
+        price_w = min(int(usable_w * 0.34), (p_bbox[2] - p_bbox[0]) + 8 * scale)
+        name_max_w = max(40 * scale, usable_w - price_w - 10 * scale)
 
-    text_x = max(12 * scale, (target_w - text_w) // 2)
-    text_y = 12 * scale
-    draw.text((text_x, text_y), text_to_draw, fill="#111111", font=font_title)
+        _draw_fitted_text(
+            draw,
+            name_str,
+            pad_x,
+            text_y,
+            name_max_w,
+            24 * scale,
+            bold=True,
+            fill="#111111",
+            align="left",
+        )
+        _draw_fitted_text(
+            draw,
+            price_str,
+            target_w - pad_x - price_w,
+            text_y,
+            price_w,
+            24 * scale,
+            bold=True,
+            fill="#111111",
+            align="right",
+        )
+    else:
+        _draw_fitted_text(
+            draw,
+            name_str,
+            pad_x,
+            text_y,
+            usable_w,
+            24 * scale,
+            bold=True,
+            fill="#111111",
+            align="left",
+        )
 
-    line_y = 50 * scale
-    draw.line([(20 * scale, line_y), (target_w - 20 * scale, line_y)], fill="#222222", width=2 * scale)
+    line_y = 48 * scale
+    draw.line([(pad_x, line_y), (target_w - pad_x, line_y)], fill="#222222", width=2 * scale)
 
     bc_str = str(barcode_text).strip()
     code_bbox = draw.textbbox((0, 0), bc_str, font=font_code)
@@ -464,7 +511,6 @@ def generate_vendor_custom_sticker(
     mrp_val = str(mrp_text or "").strip()
     ser_val = str(serial_code or "").strip()
 
-    # 1. Top Main Barcode
     y_top = 20 * scale
     top_bar_h = 152 * scale
     main_bars = _render_scannable_bars_only(bc_main, scale=scale, height_mm=15.0, width_mm=0.40)
@@ -476,7 +522,6 @@ def generate_vendor_custom_sticker(
     resized_main_bars = main_bars.resize((new_mw, new_mh), Image.Resampling.LANCZOS)
     img.paste(resized_main_bars, (pad_x, y_top))
 
-    # 2. Bold Primary Row: Left Qty/Net + Bold Main Barcode ID
     y_row1 = y_top + new_mh + 10 * scale
     qty_display = qty_val or net_val
     id_x = pad_x
@@ -507,12 +552,10 @@ def generate_vendor_custom_sticker(
     )
     row1_h = max(row1_h, id_h)
 
-    # 3. Bottom Row (placed cleanly near bottom with balanced spacing)
     bot_code_val = batch_val or ser_val or ""
     bot_area_h = 132 * scale
     y_bot = target_h - bot_area_h - 18 * scale
 
-    # 4. Middle Row placed evenly between Row 1 and Bottom Row
     y_row2 = y_row1 + row1_h + max(18 * scale, (y_bot - (y_row1 + row1_h) - 42 * scale) // 2)
 
     left_sec_parts = []
@@ -559,7 +602,6 @@ def generate_vendor_custom_sticker(
             align="left",
         )
 
-    # Render Bottom Row: Small scannable barcode + Bold Batch/Serial (left) + Bold Company Name (right)
     small_bars = _render_scannable_bars_only(
         bc_main,
         scale=scale,
@@ -2339,7 +2381,8 @@ else:
                 for _, row in df.iterrows():
                     item_name = str(row['item_name'])
                     barcode_id = str(row['barcode_id'])
-                    img_io_item = generate_custom_barcode_image(item_name, barcode_id)
+                    price_val = str(row['price'] or '')
+                    img_io_item = generate_custom_barcode_image(item_name, barcode_id, price_val)
                     clickable_items.append({
                         "name": item_name,
                         "barcode": barcode_id,
@@ -2365,7 +2408,7 @@ else:
                             record_download_history(item_name, barcode_id, st.session_state.username)
                             st.success("Saved!")
                     with col3:
-                        local_img_io = generate_custom_barcode_image(item_name, barcode_id)
+                        local_img_io = generate_custom_barcode_image(item_name, barcode_id, price)
                         if st.download_button(
                             label="💾 Download PNG",
                             data=local_img_io,
@@ -2420,11 +2463,13 @@ else:
                 for _, row in p_df.iterrows():
                     b_key = str(row["barcode_id"])
                     i_name = str(row["item_name"])
-                    img_io_item = generate_custom_barcode_image(i_name, b_key)
+                    p_val = str(row["price"] or "")
+                    img_io_item = generate_custom_barcode_image(i_name, b_key, p_val)
                     b64_item = base64.b64encode(img_io_item.getvalue()).decode("utf-8")
                     all_catalog[b_key] = {
                         "name": i_name,
                         "barcode": b_key,
+                        "price": p_val,
                         "b64": b64_item,
                     }
                     label_to_key[f"{i_name.upper()} (ID: {b_key})"] = b_key
@@ -2435,6 +2480,7 @@ else:
                     active_item = all_catalog[active_key]
                     p_name = active_item["name"]
                     p_barcode = active_item["barcode"]
+                    p_price = active_item.get("price", "")
 
                     c_start, c_qty = st.columns(2)
                     with c_start:
@@ -2458,7 +2504,7 @@ else:
                             if 1 <= b_num <= 24 and b_num not in parsed_boxes:
                                 parsed_boxes.append(b_num)
 
-                    single_io = generate_custom_barcode_image(p_name, p_barcode)
+                    single_io = generate_custom_barcode_image(p_name, p_barcode, p_price)
                     box_item_map = {str(b_num): active_key for b_num in parsed_boxes}
 
                     slots_24 = [None] * 24
@@ -2586,7 +2632,8 @@ else:
                         for _, row in filtered_df.iterrows():
                             r_name = str(row["item_name"])
                             r_barcode = str(row["barcode_id"])
-                            r_img_io = generate_custom_barcode_image(r_name, r_barcode)
+                            r_price = str(row["price"] or "")
+                            r_img_io = generate_custom_barcode_image(r_name, r_barcode, r_price)
                             clickable_all.append({
                                 "name": r_name,
                                 "barcode": r_barcode,
@@ -2604,11 +2651,11 @@ else:
             st.write("Item Name zaroori hai. Price aur Slot/Category optional hain. Barcode banate hi niche dikhega, aur pehle se bane naam par wahi barcode aayega.")
 
             with st.form("generate_barcode_form"):
-                item_name = st.text_input("Item Name (Required)", placeholder="e.g. 12 no nut - 1 inch")
+                item_name = st.text_input("Item Name (Required)", placeholder="e.g. bearing 1/2 inch")
                 
                 col_p, col_s = st.columns(2)
                 with col_p:
-                    price_input = st.text_input("Price (Optional)", placeholder="e.g. ₹150")
+                    price_input = st.text_input("Price (Optional)", placeholder="e.g. 500")
                 with col_s:
                     slot_input = st.text_input("Slot / Category (Optional)", placeholder="e.g. Rack A-3 / Hardware")
                 
@@ -2676,7 +2723,7 @@ else:
                 st.write(f"**Item:** {prev_name} | **Barcode ID:** `{prev_barcode}` | **Price:** {prev_price or 'N/A'} | **Slot/Cat:** {prev_slot or 'N/A'}")
 
                 try:
-                    gen_img_io = generate_custom_barcode_image(prev_name, prev_barcode)
+                    gen_img_io = generate_custom_barcode_image(prev_name, prev_barcode, prev_price)
                     st.caption("💡 Sticker par click karke seedha print karein:")
                     render_clickable_barcode_list(
                         [{
@@ -3202,7 +3249,7 @@ else:
                     st.caption(f"Action performed by user: **{h_user}** at {h_time}")
                     
                     try:
-                        custom_io = generate_custom_barcode_image(h_name, h_barcode)
+                        custom_io = generate_custom_barcode_image(h_name, h_barcode, h_price)
                         st.image(custom_io, width=280)
                     except Exception:
                         pass
@@ -3237,7 +3284,7 @@ else:
                     st.caption(f"Deleted at: {t_time}")
 
                     try:
-                        custom_io = generate_custom_barcode_image(t_name, t_barcode)
+                        custom_io = generate_custom_barcode_image(t_name, t_barcode, t_price)
                         st.image(custom_io, width=280)
                     except Exception:
                         pass
