@@ -15,6 +15,7 @@ from streamlit.components.v1 import html
 # ---------------------------------------------------------
 DB_NAME = "raut_enterprise_permanent.db"
 
+
 def _ensure_vendor_columns(c):
     c.execute("PRAGMA table_info(vendor_barcodes)")
     existing_cols = {col[1] for col in c.fetchall()}
@@ -26,6 +27,33 @@ def _ensure_vendor_columns(c):
     for col_name, col_def in migrations.items():
         if col_name not in existing_cols:
             c.execute(f"ALTER TABLE vendor_barcodes ADD COLUMN {col_name} {col_def}")
+
+
+def _ensure_custom_sheet_columns(c, default_page_id=1):
+    c.execute("PRAGMA table_info(custom_pages)")
+    page_cols = {col[1] for col in c.fetchall()}
+    if "extra_columns_json" not in page_cols:
+        c.execute("ALTER TABLE custom_pages ADD COLUMN extra_columns_json TEXT DEFAULT '[]'")
+        c.execute(
+            "UPDATE custom_pages SET extra_columns_json = '[]' WHERE extra_columns_json IS NULL OR TRIM(extra_columns_json) = ''"
+        )
+
+    c.execute("PRAGMA table_info(custom_sheet_rows)")
+    row_cols = {col[1] for col in c.fetchall()}
+    if "page_id" not in row_cols:
+        c.execute(
+            f"ALTER TABLE custom_sheet_rows ADD COLUMN page_id INTEGER NOT NULL DEFAULT {int(default_page_id)}"
+        )
+        c.execute(
+            "UPDATE custom_sheet_rows SET page_id = ? WHERE page_id IS NULL OR page_id = 0",
+            (int(default_page_id),),
+        )
+    if "extra_data_json" not in row_cols:
+        c.execute("ALTER TABLE custom_sheet_rows ADD COLUMN extra_data_json TEXT DEFAULT '{}'")
+        c.execute(
+            "UPDATE custom_sheet_rows SET extra_data_json = '{}' WHERE extra_data_json IS NULL OR TRIM(extra_data_json) = ''"
+        )
+
 
 def init_db():
     conn = sqlite3.connect(DB_NAME)
@@ -123,6 +151,7 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             page_name TEXT UNIQUE NOT NULL,
             description_text TEXT DEFAULT '',
+            extra_columns_json TEXT DEFAULT '[]',
             updated_by TEXT DEFAULT '',
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
@@ -133,8 +162,8 @@ def init_db():
     first_page = c.fetchone()
     if not first_page:
         c.execute(
-            "INSERT INTO custom_pages (page_name, description_text, updated_by) VALUES (?, ?, ?)",
-            ("Page 1 - Main Sheet", "", "system"),
+            "INSERT INTO custom_pages (page_name, description_text, extra_columns_json, updated_by) VALUES (?, ?, ?, ?)",
+            ("Page 1 - Main Sheet", "", "[]", "system"),
         )
         conn.commit()
         c.execute("SELECT id FROM custom_pages ORDER BY id ASC LIMIT 1")
@@ -150,6 +179,7 @@ def init_db():
             history_note TEXT DEFAULT '',
             price TEXT DEFAULT '',
             extra_info TEXT DEFAULT '',
+            extra_data_json TEXT DEFAULT '{}',
             updated_by TEXT DEFAULT '',
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (page_id) REFERENCES custom_pages(id) ON DELETE CASCADE
@@ -157,16 +187,7 @@ def init_db():
     """
     )
 
-    c.execute("PRAGMA table_info(custom_sheet_rows)")
-    existing_cols = [col[1] for col in c.fetchall()]
-    if "page_id" not in existing_cols:
-        c.execute(
-            f"ALTER TABLE custom_sheet_rows ADD COLUMN page_id INTEGER NOT NULL DEFAULT {default_page_id}"
-        )
-        c.execute(
-            "UPDATE custom_sheet_rows SET page_id = ? WHERE page_id IS NULL OR page_id = 0",
-            (default_page_id,),
-        )
+    _ensure_custom_sheet_columns(c, default_page_id=default_page_id)
 
     c.execute("SELECT * FROM users WHERE username = ?", ("admin",))
     if not c.fetchone():
@@ -192,14 +213,87 @@ def init_db():
     conn.commit()
     conn.close()
 
+
 init_db()
+
 
 def get_db_connection():
     conn = sqlite3.connect(DB_NAME)
     conn.execute("PRAGMA foreign_keys = ON")
-    _ensure_vendor_columns(conn.cursor())
+    c = conn.cursor()
+    _ensure_vendor_columns(c)
+    c.execute("SELECT id FROM custom_pages ORDER BY id ASC LIMIT 1")
+    fp = c.fetchone()
+    def_pid = fp[0] if fp else 1
+    _ensure_custom_sheet_columns(c, default_page_id=def_pid)
     conn.commit()
     return conn
+
+
+def _parse_extra_columns(extra_columns_json):
+    """Returns a clean list of unique custom column names for a sheet page."""
+    raw = str(extra_columns_json or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            clean_cols = []
+            for item in parsed:
+                name = str(item or "").strip()
+                if name and name not in clean_cols and name not in ("id", "product", "price", "extra_info", "history_note"):
+                    clean_cols.append(name)
+            return clean_cols
+    except Exception:
+        pass
+    return []
+
+
+def _parse_extra_row_data(extra_data_json):
+    raw = str(extra_data_json or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return {str(k): str(v or "") for k, v in parsed.items()}
+    except Exception:
+        pass
+    return {}
+
+
+def _load_sheet_dataframe(conn, page_id, extra_columns):
+    """Loads custom sheet rows for a page including any dynamically added columns."""
+    raw_rows_df = pd.read_sql_query(
+        """
+        SELECT id, product, history_note, price, extra_info, extra_data_json
+        FROM custom_sheet_rows
+        WHERE page_id = ?
+        ORDER BY id ASC
+        """,
+        conn,
+        params=(int(page_id),),
+    )
+
+    records = []
+    for _, r in raw_rows_df.iterrows():
+        row_extras = _parse_extra_row_data(r.get("extra_data_json"))
+        rec = {
+            "id": int(r["id"]),
+            "product": str(r.get("product") or ""),
+            "price": str(r.get("price") or ""),
+            "extra_info": str(r.get("extra_info") or ""),
+        }
+        for col_name in extra_columns:
+            rec[col_name] = str(row_extras.get(col_name) or "")
+        rec["history_note"] = str(r.get("history_note") or "")
+        records.append(rec)
+
+    base_cols = ["id", "product", "price", "extra_info"] + list(extra_columns) + ["history_note"]
+    if not records:
+        return pd.DataFrame(columns=base_cols)
+    return pd.DataFrame(records)[base_cols]
+
 
 def log_activity(username, action_type, details):
     try:
@@ -207,12 +301,13 @@ def log_activity(username, action_type, details):
         c = conn.cursor()
         c.execute(
             "INSERT INTO activity_logs (username, action_type, details) VALUES (?, ?, ?)",
-            (username, action_type, details)
+            (username, action_type, details),
         )
         conn.commit()
         conn.close()
     except Exception:
         pass
+
 
 def record_download_history(item_name, barcode_id, username):
     try:
@@ -220,21 +315,22 @@ def record_download_history(item_name, barcode_id, username):
         c = conn.cursor()
         c.execute(
             "SELECT price, slot_category FROM inventory WHERE barcode_id = ?",
-            (barcode_id,)
+            (barcode_id,),
         )
         res = c.fetchone()
         price = res[0] if res else ""
         slot = res[1] if res else ""
-        
+
         c.execute(
             "INSERT INTO downloaded_history (item_name, barcode_id, price, slot_category, downloaded_by) VALUES (?, ?, ?, ?, ?)",
-            (item_name, barcode_id, price, slot, username)
+            (item_name, barcode_id, price, slot, username),
         )
         conn.commit()
         conn.close()
         log_activity(username, "DOWNLOAD_PRINT_STICKER", f"Downloaded/Printed sticker for {item_name} ({barcode_id}).")
     except Exception:
         pass
+
 
 def inject_print_css():
     """Hides non-sheet Streamlit UI on print while keeping printable sheet cards visible."""
@@ -298,6 +394,7 @@ def inject_print_css():
         unsafe_allow_html=True,
     )
 
+
 def _extract_live_editor_df(page_id, db_df):
     """Merges any unsaved edits from Streamlit data_editor session state safely."""
     editor_key = f"manual_excel_table_{page_id}"
@@ -332,17 +429,20 @@ def _extract_live_editor_df(page_id, db_df):
     added_rows = state_val.get("added_rows") or []
     for offset, add_dict in enumerate(added_rows):
         if isinstance(add_dict, dict):
-            next_id = int(df_out["id"].max()) + 1 + offset if (not df_out.empty and "id" in df_out.columns and df_out["id"].notna().any()) else (len(df_out) + 1 + offset)
-            new_row = {
-                "id": next_id,
-                "product": add_dict.get("product", ""),
-                "history_note": add_dict.get("history_note", ""),
-                "price": add_dict.get("price", ""),
-                "extra_info": add_dict.get("extra_info", ""),
-            }
+            next_id = (
+                int(df_out["id"].max()) + 1 + offset
+                if (not df_out.empty and "id" in df_out.columns and df_out["id"].notna().any())
+                else (len(df_out) + 1 + offset)
+            )
+            new_row = {col: "" for col in df_out.columns}
+            new_row["id"] = next_id
+            for k, v in add_dict.items():
+                if k in new_row:
+                    new_row[k] = v
             df_out = pd.concat([df_out, pd.DataFrame([new_row])], ignore_index=True)
 
     return df_out
+
 
 def _parse_lower_rows_from_desc(description_text):
     """Parses optional lower table lines stored in description_text without forcing any heading."""
@@ -364,6 +464,7 @@ def _parse_lower_rows_from_desc(description_text):
             rows.append({"col_a": clean_l, "col_b": "", "col_c": ""})
     return rows
 
+
 def build_custom_sheet_print_html(
     page_title,
     df,
@@ -376,7 +477,7 @@ def build_custom_sheet_print_html(
     Builds a clean printable sheet with:
       - Top header: RAUT ENTERPRISES + Date blank form line
       - Optional user-defined heading (if typed)
-      - Columns: Sr. No. (small), Description (large), Quantity (medium), plus any extra column manually added
+      - Columns: Sr. No. (small), Description (large), Quantity (medium), plus any extra column with values
       - Blank rows for pen writing when empty or partially filled
       - Clean bottom table with NO top heading line
     """
@@ -391,12 +492,12 @@ def build_custom_sheet_print_html(
     if df is not None and not df.empty:
         for col in df.columns:
             if col not in ("id", "product", "price", "history_note", "extra_info"):
-                extra_cols.append(col)
-        for _, r in df.iterrows():
-            if str(r.get("extra_info") or "").strip():
-                if "" not in extra_cols:
-                    extra_cols.append("")
-                break
+                has_val = any(str(v or "").strip() for v in df[col].tolist())
+                if has_val:
+                    extra_cols.append(col)
+        if any(str(v or "").strip() for v in df["extra_info"].tolist()) if "extra_info" in df.columns else False:
+            if "" not in extra_cols:
+                extra_cols.append("")
 
     extra_th_html = "".join(f"<th>{py_html.escape(str(c))}</th>" for c in extra_cols)
 
@@ -631,6 +732,7 @@ def build_custom_sheet_print_html(
 </body>
 </html>"""
 
+
 def render_inline_custom_sheet_print_panel(
     page_title,
     df,
@@ -650,6 +752,7 @@ def render_inline_custom_sheet_print_panel(
     row_count = max(int(blank_rows_count or 0), len(df) if df is not None else 0, 6)
     frame_h = min(1300, max(420, row_count * 36 + 260))
     html(doc_html, height=frame_h, scrolling=True)
+
 
 def _load_font(size_px, bold=True):
     font_paths = (
@@ -679,6 +782,7 @@ def _load_font(size_px, bold=True):
     except TypeError:
         return ImageFont.load_default()
 
+
 def _draw_fitted_text(draw, text, x, y, max_w, font_size_px, bold=True, fill="#000000", align="left"):
     """Draws fitted text inside max_w and returns (drawn_w, drawn_h)."""
     txt = str(text or "").strip()
@@ -705,6 +809,7 @@ def _draw_fitted_text(draw, text, x, y, max_w, font_size_px, bold=True, fill="#0
     draw.text((draw_x, y), txt, fill=fill, font=font)
     return dw, dh
 
+
 def _format_price_slash(price_text):
     """Formats price string as e.g. '500/-' or '₹500/-'."""
     p = str(price_text or "").strip()
@@ -715,6 +820,7 @@ def _format_price_slash(price_text):
     if p.endswith("/"):
         return p + "-"
     return f"{p}/-"
+
 
 def _render_scannable_bars_only(barcode_text, scale=4, height_mm=14.0, width_mm=0.36):
     """Generates clean, high-contrast Code128 bars without overlapping text."""
@@ -728,6 +834,7 @@ def _render_scannable_bars_only(barcode_text, scale=4, height_mm=14.0, width_mm=
     Code128(str(barcode_text), writer=ImageWriter()).write(rv, options=writer_options)
     rv.seek(0)
     return Image.open(rv).convert("RGB")
+
 
 # Helper function: Clean professional sticker sized for 63.5mm x 33.9mm (24 stickers per A4 sheet, 3x8)
 def generate_custom_barcode_image(item_name, barcode_text, price_text=""):
@@ -821,6 +928,7 @@ def generate_custom_barcode_image(item_name, barcode_text, price_text=""):
     sticker_img.save(final_io, format="PNG")
     final_io.seek(0)
     return final_io
+
 
 def generate_vendor_custom_sticker(
     barcode_no,
@@ -1008,6 +1116,7 @@ def generate_vendor_custom_sticker(
     out_io.seek(0)
     return out_io
 
+
 def build_a4_8_grid_html(slots_8, top_offset_mm=8.5, left_offset_mm=0.0, auto_print=False):
     """slots_8: list of 8 dicts {'name','barcode','b64'} or None (2 cols x 4 rows, 105mm x 70mm)."""
     cells_html = []
@@ -1100,6 +1209,7 @@ def build_a4_8_grid_html(slots_8, top_offset_mm=8.5, left_offset_mm=0.0, auto_pr
     </body>
     </html>
     """
+
 
 def render_interactive_8_sheet_and_print(sticker_item, enabled_box_indices, top_offset_mm=8.5, left_offset_mm=0.0):
     """
@@ -1439,6 +1549,7 @@ def render_interactive_8_sheet_and_print(sticker_item, enabled_box_indices, top_
     """
     html(component_html, height=1060)
 
+
 def render_clickable_vendor_sticker(item, key_prefix="vendor_click", top_offset_mm=8.5, left_offset_mm=0.0):
     """Renders a single 105mm x 70mm custom sticker card that prints directly on click."""
     if not item:
@@ -1599,6 +1710,7 @@ def render_clickable_vendor_sticker(item, key_prefix="vendor_click", top_offset_
     """
     html(comp_html, height=325)
 
+
 def build_a4_24_grid_html(slots_data, top_offset_mm=12.0, left_offset_mm=9.75, auto_print=False):
     """slots_data: list of 24 dicts {'name','barcode','b64'} or None (3 cols x 8 rows, 63.5mm x 33.9mm)."""
     cells_html = []
@@ -1691,6 +1803,7 @@ def build_a4_24_grid_html(slots_data, top_offset_mm=12.0, left_offset_mm=9.75, a
     </body>
     </html>
     """
+
 
 def render_interactive_24_sheet_and_print(
     items_catalog,
@@ -2096,6 +2209,7 @@ def render_interactive_24_sheet_and_print(
     """
     html(component_html, height=1140)
 
+
 def render_clickable_barcode_list(items_list, key_prefix="bc_click", top_offset_mm=12.0, left_offset_mm=9.75):
     """
     Renders each barcode as a clickable sticker card: clicking any sticker opens a clean
@@ -2277,6 +2391,7 @@ def render_clickable_barcode_list(items_list, key_prefix="bc_click", top_offset_
     comp_height = min(1400, max(225, row_count * 210 + 30))
     html(comp_html, height=comp_height)
 
+
 def get_next_barcode_id():
     conn = get_db_connection()
     c = conn.cursor()
@@ -2285,10 +2400,11 @@ def get_next_barcode_id():
     c.execute("SELECT MAX(original_id) FROM trash_bin")
     trash_max = c.fetchone()[0] or 0
     conn.close()
-    
+
     max_id = max(result[0] or 0, trash_max)
     next_id = max_id + 1
     return f"{next_id:013d}"
+
 
 # ---------------------------------------------------------
 # SESSION STATE MANAGEMENT
@@ -2436,13 +2552,13 @@ else:
 
         st.markdown("---")
         st.subheader("💡 Quick Actions & CSV Backup")
-        
+
         conn = get_db_connection()
         full_df = pd.read_sql_query("SELECT id, item_name, barcode_id, price, slot_category FROM inventory ORDER BY id DESC", conn)
         conn.close()
 
         if not full_df.empty:
-            csv_export = full_df.to_csv(index=False).encode('utf-8')
+            csv_export = full_df.to_csv(index=False).encode("utf-8")
             st.download_button(
                 label="📥 Download Full Inventory CSV Report",
                 data=csv_export,
@@ -2452,13 +2568,13 @@ else:
         else:
             st.info("Export karne ke liye inventory mein koi items nahi hain.")
 
-    # --- SECTION 0.5: MULTI-PAGE EXCEL SHEETS + LOWER TABLE ---
+    # --- SECTION 0.5: MULTI-PAGE EXCEL SHEETS + DYNAMIC COLUMNS + LOWER TABLE ---
     elif menu == "📊 Excel Sheet & Notes":
         st.title("📊 Excel Sheets")
 
         conn = get_db_connection()
         pages_df = pd.read_sql_query(
-            "SELECT id, page_name, description_text FROM custom_pages ORDER BY id ASC",
+            "SELECT id, page_name, description_text, extra_columns_json FROM custom_pages ORDER BY id ASC",
             conn,
         )
         conn.close()
@@ -2467,12 +2583,12 @@ else:
             conn = get_db_connection()
             c = conn.cursor()
             c.execute(
-                "INSERT INTO custom_pages (page_name, description_text, updated_by) VALUES (?, ?, ?)",
-                ("Page 1 - Main Sheet", "", st.session_state.username),
+                "INSERT INTO custom_pages (page_name, description_text, extra_columns_json, updated_by) VALUES (?, ?, ?, ?)",
+                ("Page 1 - Main Sheet", "", "[]", st.session_state.username),
             )
             conn.commit()
             pages_df = pd.read_sql_query(
-                "SELECT id, page_name, description_text FROM custom_pages ORDER BY id ASC",
+                "SELECT id, page_name, description_text, extra_columns_json FROM custom_pages ORDER BY id ASC",
                 conn,
             )
             conn.close()
@@ -2511,8 +2627,8 @@ else:
                             conn = get_db_connection()
                             c = conn.cursor()
                             c.execute(
-                                "INSERT INTO custom_pages (page_name, description_text, updated_by) VALUES (?, ?, ?)",
-                                (clean_p, "", st.session_state.username),
+                                "INSERT INTO custom_pages (page_name, description_text, extra_columns_json, updated_by) VALUES (?, ?, ?, ?)",
+                                (clean_p, "", "[]", st.session_state.username),
                             )
                             new_pid = c.lastrowid
                             conn.commit()
@@ -2546,17 +2662,149 @@ else:
         st.markdown("---")
 
         conn = get_db_connection()
-        sheet_df = pd.read_sql_query(
-            "SELECT id, product, history_note, price, extra_info FROM custom_sheet_rows WHERE page_id = ? ORDER BY id ASC",
-            conn,
-            params=(active_page_id,),
-        )
         c = conn.cursor()
-        c.execute("SELECT description_text FROM custom_pages WHERE id = ?", (active_page_id,))
-        p_desc_row = c.fetchone()
+        c.execute(
+            "SELECT description_text, extra_columns_json FROM custom_pages WHERE id = ?",
+            (active_page_id,),
+        )
+        p_meta_row = c.fetchone()
+        curr_desc = p_meta_row[0] if p_meta_row else ""
+        curr_extra_cols = _parse_extra_columns(p_meta_row[1] if p_meta_row else "[]")
+        sheet_df = _load_sheet_dataframe(conn, active_page_id, curr_extra_cols)
         conn.close()
 
-        curr_desc = p_desc_row[0] if p_desc_row else ""
+        # Add / Remove Custom Column controls
+        with st.expander("➕ Column Add / Remove Karein (Is Sheet Ke Liye)", expanded=False):
+            col_add_in, col_add_btn = st.columns([3, 1])
+            with col_add_in:
+                new_col_input = st.text_input(
+                    "Naya Column Name",
+                    placeholder="e.g. Rate, Rack No, Batch, Remark",
+                    key=f"new_col_name_input_{active_page_id}",
+                )
+            with col_add_btn:
+                st.write("")
+                st.write("")
+                if st.button("➕ Add Column", key=f"add_col_btn_{active_page_id}"):
+                    clean_col = new_col_input.strip()
+                    if not clean_col:
+                        st.warning("Column ka naam likhein.")
+                    elif clean_col in ("id", "product", "price", "extra_info", "history_note") or clean_col in curr_extra_cols:
+                        st.warning("Yeh column naam pehle se maujood ya reserved hai.")
+                    else:
+                        live_before_add = _extract_live_editor_df(active_page_id, sheet_df)
+                        updated_cols = curr_extra_cols + [clean_col]
+                        conn = get_db_connection()
+                        cur = conn.cursor()
+                        cur.execute(
+                            """
+                            UPDATE custom_pages
+                            SET extra_columns_json = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+                            WHERE id = ?
+                            """,
+                            (json.dumps(updated_cols), st.session_state.username, active_page_id),
+                        )
+                        if not live_before_add.empty:
+                            cur.execute("DELETE FROM custom_sheet_rows WHERE page_id = ?", (active_page_id,))
+                            for _, r in live_before_add.iterrows():
+                                p_val = str(r.get("product") or "").strip()
+                                h_val = str(r.get("history_note") or "").strip()
+                                pr_val = str(r.get("price") or "").strip()
+                                ex_val = str(r.get("extra_info") or "").strip()
+                                row_ex_map = {
+                                    col_k: str(r.get(col_k) or "").strip()
+                                    for col_k in updated_cols
+                                }
+                                if any([p_val, h_val, pr_val, ex_val] + list(row_ex_map.values())):
+                                    cur.execute(
+                                        """
+                                        INSERT INTO custom_sheet_rows
+                                        (page_id, product, history_note, price, extra_info, extra_data_json, updated_by)
+                                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                                        """,
+                                        (
+                                            active_page_id,
+                                            p_val,
+                                            h_val,
+                                            pr_val,
+                                            ex_val,
+                                            json.dumps(row_ex_map),
+                                            st.session_state.username,
+                                        ),
+                                    )
+                        conn.commit()
+                        conn.close()
+                        log_activity(st.session_state.username, "ADD_SHEET_COLUMN", f"Added column '{clean_col}' on '{selected_page_name}'.")
+                        st.success(f"✅ Column '{clean_col}' add ho gaya!")
+                        st.rerun()
+
+            if curr_extra_cols:
+                col_rem_sel, col_rem_btn = st.columns([3, 1])
+                with col_rem_sel:
+                    col_to_remove = st.selectbox(
+                        "Extra Column Hatayein",
+                        curr_extra_cols,
+                        key=f"remove_col_select_{active_page_id}",
+                    )
+                with col_rem_btn:
+                    st.write("")
+                    st.write("")
+                    if st.button("🗑️ Remove Column", key=f"remove_col_btn_{active_page_id}"):
+                        live_before_rem = _extract_live_editor_df(active_page_id, sheet_df)
+                        updated_cols = [c_name for c_name in curr_extra_cols if c_name != col_to_remove]
+                        conn = get_db_connection()
+                        cur = conn.cursor()
+                        cur.execute(
+                            """
+                            UPDATE custom_pages
+                            SET extra_columns_json = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+                            WHERE id = ?
+                            """,
+                            (json.dumps(updated_cols), st.session_state.username, active_page_id),
+                        )
+                        if not live_before_rem.empty:
+                            cur.execute("DELETE FROM custom_sheet_rows WHERE page_id = ?", (active_page_id,))
+                            for _, r in live_before_rem.iterrows():
+                                p_val = str(r.get("product") or "").strip()
+                                h_val = str(r.get("history_note") or "").strip()
+                                pr_val = str(r.get("price") or "").strip()
+                                ex_val = str(r.get("extra_info") or "").strip()
+                                row_ex_map = {
+                                    col_k: str(r.get(col_k) or "").strip()
+                                    for col_k in updated_cols
+                                }
+                                if any([p_val, h_val, pr_val, ex_val] + list(row_ex_map.values())):
+                                    cur.execute(
+                                        """
+                                        INSERT INTO custom_sheet_rows
+                                        (page_id, product, history_note, price, extra_info, extra_data_json, updated_by)
+                                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                                        """,
+                                        (
+                                            active_page_id,
+                                            p_val,
+                                            h_val,
+                                            pr_val,
+                                            ex_val,
+                                            json.dumps(row_ex_map),
+                                            st.session_state.username,
+                                        ),
+                                    )
+                        conn.commit()
+                        conn.close()
+                        log_activity(st.session_state.username, "REMOVE_SHEET_COLUMN", f"Removed column '{col_to_remove}' on '{selected_page_name}'.")
+                        st.success(f"✅ Column '{col_to_remove}' hata diya gaya!")
+                        st.rerun()
+
+        col_cfg = {
+            "id": st.column_config.NumberColumn("Sr. No.", width="small"),
+            "product": st.column_config.TextColumn("Description"),
+            "price": st.column_config.TextColumn("Quantity", width="small"),
+            "extra_info": st.column_config.TextColumn(""),
+            "history_note": st.column_config.TextColumn("History"),
+        }
+        for c_name in curr_extra_cols:
+            col_cfg[c_name] = st.column_config.TextColumn(c_name)
 
         edited_df = st.data_editor(
             sheet_df,
@@ -2564,13 +2812,7 @@ else:
             num_rows="dynamic",
             height=240,
             disabled=["id"],
-            column_config={
-                "id": st.column_config.NumberColumn("Sr. No.", width="small"),
-                "product": st.column_config.TextColumn("Description"),
-                "price": st.column_config.TextColumn("Quantity", width="small"),
-                "extra_info": st.column_config.TextColumn(""),
-                "history_note": st.column_config.TextColumn("History"),
-            },
+            column_config=col_cfg,
             key=f"manual_excel_table_{active_page_id}",
         )
 
@@ -2585,13 +2827,26 @@ else:
                     h_val = str(r.get("history_note") or "").strip()
                     pr_val = str(r.get("price") or "").strip()
                     ex_val = str(r.get("extra_info") or "").strip()
-                    if any([p_val, h_val, pr_val, ex_val]):
+                    row_ex_map = {
+                        c_name: str(r.get(c_name) or "").strip()
+                        for c_name in curr_extra_cols
+                    }
+                    if any([p_val, h_val, pr_val, ex_val] + list(row_ex_map.values())):
                         c.execute(
                             """
-                            INSERT INTO custom_sheet_rows (page_id, product, history_note, price, extra_info, updated_by)
-                            VALUES (?, ?, ?, ?, ?, ?)
+                            INSERT INTO custom_sheet_rows
+                            (page_id, product, history_note, price, extra_info, extra_data_json, updated_by)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (active_page_id, p_val, h_val, pr_val, ex_val, st.session_state.username),
+                            (
+                                active_page_id,
+                                p_val,
+                                h_val,
+                                pr_val,
+                                ex_val,
+                                json.dumps(row_ex_map),
+                                st.session_state.username,
+                            ),
                         )
                 conn.commit()
                 conn.close()
@@ -2644,20 +2899,38 @@ else:
                 with e3:
                     ed_extra = st.text_input("", value=str(curr_row["extra_info"] or ""), key=f"ed_extra_{active_page_id}_{sel_row_id}")
 
+                ed_custom_vals = {}
+                for idx_c, c_name in enumerate(curr_extra_cols):
+                    ed_custom_vals[c_name] = st.text_input(
+                        c_name,
+                        value=str(curr_row.get(c_name) or ""),
+                        key=f"ed_dyn_{active_page_id}_{sel_row_id}_{idx_c}",
+                    )
+
                 ed_hist = str(curr_row["history_note"] or "")
 
                 b_upd, b_del = st.columns(2)
                 with b_upd:
                     if st.button("✏️ Update Selected Row", key=f"upd_row_btn_{active_page_id}_{sel_row_id}"):
+                        clean_dyn_map = {k: str(v or "").strip() for k, v in ed_custom_vals.items()}
                         conn = get_db_connection()
                         c = conn.cursor()
                         c.execute(
                             """
                             UPDATE custom_sheet_rows
-                            SET product = ?, history_note = ?, price = ?, extra_info = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+                            SET product = ?, history_note = ?, price = ?, extra_info = ?, extra_data_json = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
                             WHERE id = ? AND page_id = ?
                             """,
-                            (ed_prod.strip(), ed_hist.strip(), ed_price.strip(), ed_extra.strip(), st.session_state.username, sel_row_id, active_page_id),
+                            (
+                                ed_prod.strip(),
+                                ed_hist.strip(),
+                                ed_price.strip(),
+                                ed_extra.strip(),
+                                json.dumps(clean_dyn_map),
+                                st.session_state.username,
+                                sel_row_id,
+                                active_page_id,
+                            ),
                         )
                         conn.commit()
                         conn.close()
@@ -2806,7 +3079,7 @@ else:
             if df.empty:
                 st.info("Koi matching barcode nahi mila.")
             else:
-                csv_data = df.to_csv(index=False).encode('utf-8')
+                csv_data = df.to_csv(index=False).encode("utf-8")
                 st.download_button(
                     label="📥 Export Filtered List as CSV",
                     data=csv_data,
@@ -2818,9 +3091,9 @@ else:
 
                 clickable_items = []
                 for _, row in df.iterrows():
-                    item_name = str(row['item_name'])
-                    barcode_id = str(row['barcode_id'])
-                    price_val = str(row['price'] or '')
+                    item_name = str(row["item_name"])
+                    barcode_id = str(row["barcode_id"])
+                    price_val = str(row["price"] or "")
                     img_io_item = generate_custom_barcode_image(item_name, barcode_id, price_val)
                     clickable_items.append({
                         "name": item_name,
@@ -2833,11 +3106,11 @@ else:
                 st.markdown("---")
 
                 for _, row in df.iterrows():
-                    item_id = row['id']
-                    item_name = row['item_name']
-                    barcode_id = row['barcode_id']
-                    price = row['price']
-                    slot_category = row['slot_category']
+                    item_id = row["id"]
+                    item_name = row["item_name"]
+                    barcode_id = row["barcode_id"]
+                    price = row["price"]
+                    slot_category = row["slot_category"]
 
                     col1, col2, col3 = st.columns([3, 1.5, 1.5])
                     with col1:
@@ -3091,13 +3364,13 @@ else:
 
             with st.form("generate_barcode_form"):
                 item_name = st.text_input("Item Name (Required)", placeholder="e.g. bearing 1/2 inch")
-                
+
                 col_p, col_s = st.columns(2)
                 with col_p:
                     price_input = st.text_input("Price (Optional)", placeholder="e.g. 500")
                 with col_s:
                     slot_input = st.text_input("Slot / Category (Optional)", placeholder="e.g. Rack A-3 / Hardware")
-                
+
                 save_btn = st.form_submit_button("Generate & Save to App")
 
                 if save_btn:
@@ -3105,13 +3378,13 @@ else:
                     if clean_name:
                         conn = get_db_connection()
                         c = conn.cursor()
-                        
+
                         c.execute(
                             "SELECT item_name, barcode_id, price, slot_category FROM inventory WHERE LOWER(item_name) = LOWER(?)",
                             (clean_name,),
                         )
                         existing_item = c.fetchone()
-                        
+
                         if existing_item:
                             conn.close()
                             st.session_state.generated_preview_item = {
@@ -3211,7 +3484,7 @@ else:
                     new_name = st.text_input("Rename Product Name", value=curr_name)
                     new_price = st.text_input("Update Price", value=curr_price)
                     new_slot = st.text_input("Update Slot / Category", value=curr_slot)
-                    
+
                     col1, col2 = st.columns(2)
                     with col1:
                         update_btn = st.form_submit_button("💾 Save Changes")
@@ -3225,12 +3498,12 @@ else:
                                 c = conn.cursor()
                                 c.execute(
                                     "UPDATE inventory SET item_name = ?, price = ?, slot_category = ? WHERE id = ?",
-                                    (new_name.strip(), new_price.strip(), new_slot.strip(), selected_id)
+                                    (new_name.strip(), new_price.strip(), new_slot.strip(), selected_id),
                                 )
                                 conn.commit()
                                 conn.close()
                                 log_activity(st.session_state.username, "UPDATE", f"Updated product details for ID {selected_id}.")
-                                st.success(f"✅ Product details successfully updated!")
+                                st.success("✅ Product details successfully updated!")
                                 st.rerun()
                             except sqlite3.IntegrityError:
                                 st.error("⚠️ Yeh product name pehle se exist karta hai.")
@@ -3243,13 +3516,13 @@ else:
                         try:
                             c.execute(
                                 "INSERT INTO trash_bin (original_id, item_name, barcode_id, price, slot_category) VALUES (?, ?, ?, ?, ?)",
-                                (selected_id, curr_name, curr_barcode, curr_price, curr_slot)
+                                (selected_id, curr_name, curr_barcode, curr_price, curr_slot),
                             )
                             c.execute("DELETE FROM inventory WHERE id = ?", (selected_id,))
                             conn.commit()
                             conn.close()
                             log_activity(st.session_state.username, "MOVE_TO_TRASH", f"Moved product {curr_name} to trash.")
-                            st.success(f"🗑️ Product successfully Trash folder mein bhej diya gaya hai!")
+                            st.success("🗑️ Product successfully Trash folder mein bhej diya gaya hai!")
                             st.rerun()
                         except Exception as e:
                             conn.close()
@@ -3656,43 +3929,43 @@ else:
 
         conn = get_db_connection()
         history_df = pd.read_sql_query(
-            "SELECT id, item_name, barcode_id, price, slot_category, downloaded_by, timestamp FROM downloaded_history ORDER BY id DESC", 
-            conn
+            "SELECT id, item_name, barcode_id, price, slot_category, downloaded_by, timestamp FROM downloaded_history ORDER BY id DESC",
+            conn,
         )
         conn.close()
 
         if history_df.empty:
             st.info("Abhi tak app ke andar koi barcode download ya print nahi kiya gaya hai.")
         else:
-            hist_csv = history_df.to_csv(index=False).encode('utf-8')
+            hist_csv = history_df.to_csv(index=False).encode("utf-8")
             st.download_button(
                 label="📥 Export Download History CSV",
                 data=hist_csv,
                 file_name="download_history.csv",
-                mime="text/csv"
+                mime="text/csv",
             )
             st.markdown("---")
 
             for _, row in history_df.iterrows():
-                h_id = row['id']
-                h_name = row['item_name']
-                h_barcode = row['barcode_id']
-                h_price = row['price']
-                h_slot = row['slot_category']
-                h_user = row['downloaded_by']
-                h_time = row['timestamp']
+                h_id = row["id"]
+                h_name = row["item_name"]
+                h_barcode = row["barcode_id"]
+                h_price = row["price"]
+                h_slot = row["slot_category"]
+                h_user = row["downloaded_by"]
+                h_time = row["timestamp"]
 
                 with st.container():
                     st.markdown(f"### 📦 Product: **{h_name}**")
                     st.write(f"**Barcode ID:** `{h_barcode}` | **Price:** {h_price or 'N/A'} | **Slot/Cat:** {h_slot or 'N/A'}")
                     st.caption(f"Action performed by user: **{h_user}** at {h_time}")
-                    
+
                     try:
                         custom_io = generate_custom_barcode_image(h_name, h_barcode, h_price)
                         st.image(custom_io, width=280)
                     except Exception:
                         pass
-                    
+
                     st.markdown("---")
 
     # --- SECTION 3: TRASH / BIN FOLDER ---
@@ -3709,13 +3982,13 @@ else:
             st.info("Trash bin bilkul khali hai.")
         else:
             for _, row in trash_df.iterrows():
-                t_id = row['id']
-                orig_id = row['original_id']
-                t_name = row['item_name']
-                t_barcode = row['barcode_id']
-                t_price = row['price']
-                t_slot = row['slot_category']
-                t_time = row['deleted_at']
+                t_id = row["id"]
+                orig_id = row["original_id"]
+                t_name = row["item_name"]
+                t_barcode = row["barcode_id"]
+                t_price = row["price"]
+                t_slot = row["slot_category"]
+                t_time = row["deleted_at"]
 
                 with st.container():
                     st.markdown(f"### 🗑️ Deleted Product: **{t_name}**")
@@ -3730,13 +4003,13 @@ else:
 
                     col_r1, col_r2 = st.columns(2)
                     with col_r1:
-                        if st.button(f"♻️ Restore Product", key=f"restore_{t_id}"):
+                        if st.button("♻️ Restore Product", key=f"restore_{t_id}"):
                             try:
                                 conn = get_db_connection()
                                 c = conn.cursor()
                                 c.execute(
                                     "INSERT INTO inventory (id, item_name, barcode_id, price, slot_category) VALUES (?, ?, ?, ?, ?)",
-                                    (orig_id, t_name, t_barcode, t_price, t_slot)
+                                    (orig_id, t_name, t_barcode, t_price, t_slot),
                                 )
                                 c.execute("DELETE FROM trash_bin WHERE id = ?", (t_id,))
                                 conn.commit()
@@ -3748,7 +4021,7 @@ else:
                                 try:
                                     c.execute(
                                         "INSERT INTO inventory (item_name, barcode_id, price, slot_category) VALUES (?, ?, ?, ?)",
-                                        (t_name, t_barcode, t_price, t_slot)
+                                        (t_name, t_barcode, t_price, t_slot),
                                     )
                                     c.execute("DELETE FROM trash_bin WHERE id = ?", (t_id,))
                                     conn.commit()
@@ -3763,14 +4036,14 @@ else:
                                 st.error(f"Error: {e}")
 
                     with col_r2:
-                        if st.button(f"🔥 Delete Permanently", key=f"perm_del_{t_id}"):
+                        if st.button("🔥 Delete Permanently", key=f"perm_del_{t_id}"):
                             conn = get_db_connection()
                             c = conn.cursor()
                             c.execute("DELETE FROM trash_bin WHERE id = ?", (t_id,))
                             conn.commit()
                             conn.close()
                             log_activity(st.session_state.username, "PERM_DELETE", f"Permanently deleted product {t_name}.")
-                            st.success(f"🔥 Product permanently delete ho gaya.")
+                            st.success("🔥 Product permanently delete ho gaya.")
                             st.rerun()
 
                     st.markdown("---")
@@ -3788,12 +4061,12 @@ else:
         if logs_df.empty:
             st.info("Abhi tak koi activity record nahi hai.")
         else:
-            log_csv = logs_df.to_csv(index=False).encode('utf-8')
+            log_csv = logs_df.to_csv(index=False).encode("utf-8")
             st.download_button(
                 label="📥 Export Activity Logs CSV",
                 data=log_csv,
                 file_name="activity_audit_logs.csv",
-                mime="text/csv"
+                mime="text/csv",
             )
             st.markdown("---")
             st.dataframe(logs_df, use_container_width=True)
@@ -3848,7 +4121,7 @@ else:
         st.markdown("---")
         st.subheader("🚪 Force Logout Employee")
         st.write("Agar employee login karke chhod gaya hai, toh aap yahan click karke use turant log out kar sakte hain.")
-        
+
         if st.button("🚨 Force Logout Employee Now"):
             conn = get_db_connection()
             c = conn.cursor()
