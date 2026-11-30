@@ -479,7 +479,7 @@ def build_custom_sheet_print_html(
       - Centered header: RAUT ENTERPRISES
       - Second line: Left side Vehicle No. field + Right side Date field
       - Optional user-defined heading (if typed)
-      - Main table & lower table aligned on the same vertical split (82% left / 18% right)
+      - Single unified table with divider gap row so upper and lower vertical lines align 100% identically
     """
     heading_txt = str(custom_heading if custom_heading is not None else "").strip()
     heading_html = (
@@ -500,6 +500,8 @@ def build_custom_sheet_print_html(
                 extra_cols.append("")
 
     extra_th_html = "".join(f"<th>{py_html.escape(str(c))}</th>" for c in extra_cols)
+    total_upper_cols = 3 + len(extra_cols)
+    big_colspan = 2 + len(extra_cols)
 
     filled_rows = []
     sr_counter = 1
@@ -552,20 +554,14 @@ def build_custom_sheet_print_html(
         small_txt = py_html.escape(str(item_r.get("col_b") or "").strip()) or "&nbsp;"
         lower_tr_html.append(
             f"""
-            <tr>
-                <td class="col-big">{big_txt}</td>
+            <tr class="lower-row">
+                <td colspan="{big_colspan}" class="col-big">{big_txt}</td>
                 <td class="col-small">{small_txt}</td>
             </tr>
             """
         )
 
-    lower_table_block = f"""
-    <table class="lower-table">
-        <tbody>
-            {"".join(lower_tr_html)}
-        </tbody>
-    </table>
-    """
+    gap_row_html = f'<tr class="table-split-gap"><td colspan="{total_upper_cols}"></td></tr>'
 
     print_script = (
         """
@@ -658,13 +654,14 @@ def build_custom_sheet_print_html(
             color: #0f172a;
             margin-bottom: 12px;
         }}
-        table {{
+        table.unified-sheet-table {{
             width: 100%;
             border-collapse: collapse;
-            margin-bottom: 14px;
+            margin-bottom: 0;
             table-layout: fixed;
         }}
-        th, td {{
+        table.unified-sheet-table th,
+        table.unified-sheet-table td {{
             border: 1px solid #475569;
             padding: 8px 10px;
             text-align: left;
@@ -672,7 +669,7 @@ def build_custom_sheet_print_html(
             word-break: break-word;
             font-size: 12px;
         }}
-        th {{
+        table.unified-sheet-table th {{
             background: #f8fafc;
             font-weight: 700;
             height: 34px;
@@ -693,17 +690,16 @@ def build_custom_sheet_print_html(
             height: 34px;
             background: #ffffff;
         }}
-        .lower-table {{
-            margin-bottom: 0;
+        tr.table-split-gap td {{
+            height: 14px;
+            padding: 0;
+            border-left: none !important;
+            border-right: none !important;
+            background: #ffffff;
         }}
-        .lower-table td {{
+        tr.lower-row td {{
             height: 34px;
-        }}
-        .lower-table .col-big {{
-            width: 82%;
-        }}
-        .lower-table .col-small {{
-            width: 18%;
+            background: #ffffff;
         }}
         @media print {{
             body {{
@@ -725,7 +721,7 @@ def build_custom_sheet_print_html(
         <div class="meta-field">Date: <span class="date-line">&nbsp;</span></div>
     </div>
     {heading_html}
-    <table>
+    <table class="unified-sheet-table">
         <thead>
             <tr>
                 <th class="col-sr">Sr. No.</th>
@@ -736,9 +732,10 @@ def build_custom_sheet_print_html(
         </thead>
         <tbody>
             {"".join(filled_rows)}
+            {gap_row_html}
+            {"".join(lower_tr_html)}
         </tbody>
     </table>
-    {lower_table_block}
     {print_script}
 </body>
 </html>"""
