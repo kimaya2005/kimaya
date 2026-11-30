@@ -437,12 +437,12 @@ def generate_vendor_custom_sticker(
     company_name="",
 ):
     """
-    Generates a systematic label sized for 105mm x 70mm (A4-8 sheet, 2x4) modeled
-    after genuine parts labels:
+    Generates a cleanly spaced label sized for 105mm x 70mm (A4-8 sheet, 2x4):
       - Top: Main scannable barcode
-      - Row 1: Bold Qty (left) + Bold Main Barcode/Part ID (center-left)
-      - Row 2: Origin / HSN / MRP (left) + Bold SKU/Batch/Date (right)
-      - Row 3: Secondary scannable barcode + Bold Batch/Serial (left) + Bold Company Name (right)
+      - Row 1: Bold Quantity/Net (left) + Bold Main Barcode ID
+      - Row 2: HSN / Origin / MRP (left) + Bold SKU/Batch/Serial (right)
+      - Row 3 (bottom-aligned cleanly with balanced vertical spacing):
+        Small scannable barcode + Bold Batch/Serial code (left) + Bold Company Name (right)
     Optional HSN Code, Quantity, and Company Name print in BOLD whenever provided.
     """
     scale = 2
@@ -451,9 +451,8 @@ def generate_vendor_custom_sticker(
     img = Image.new("RGB", (target_w, target_h), "white")
     draw = ImageDraw.Draw(img)
 
-    pad_x = 34 * scale
+    pad_x = 32 * scale
     usable_w = target_w - (pad_x * 2)
-    y_curr = 24 * scale
 
     bc_main = str(barcode_no).strip()
     qty_val = str(quantity_text or "").strip()
@@ -466,53 +465,56 @@ def generate_vendor_custom_sticker(
     ser_val = str(serial_code or "").strip()
 
     # 1. Top Main Barcode
-    top_bar_h = 145 * scale
+    y_top = 20 * scale
+    top_bar_h = 152 * scale
     main_bars = _render_scannable_bars_only(bc_main, scale=scale, height_mm=15.0, width_mm=0.40)
     mw, mh = main_bars.size
-    max_top_w = int(usable_w * 0.68)
+    max_top_w = int(usable_w * 0.72)
     ratio_top = min(max_top_w / max(1, mw), top_bar_h / max(1, mh))
     new_mw = max(1, int(mw * ratio_top))
     new_mh = max(1, int(mh * ratio_top))
     resized_main_bars = main_bars.resize((new_mw, new_mh), Image.Resampling.LANCZOS)
-    img.paste(resized_main_bars, (pad_x, y_curr))
-    y_curr += new_mh + 10 * scale
+    img.paste(resized_main_bars, (pad_x, y_top))
 
-    # 2. Primary Bold Line: Left Qty (if provided) + Bold Main Barcode ID
-    qty_display = ""
-    if qty_val:
-        qty_display = qty_val
-    elif net_val:
-        qty_display = net_val
-
+    # 2. Bold Primary Row: Left Qty/Net + Bold Main Barcode ID
+    y_row1 = y_top + new_mh + 10 * scale
+    qty_display = qty_val or net_val
     id_x = pad_x
-    row1_h = 54 * scale
+    row1_h = 56 * scale
     if qty_display:
         qw, qh = _draw_fitted_text(
             draw,
             qty_display,
             pad_x,
-            y_curr,
-            130 * scale,
-            46 * scale,
+            y_row1 + 2 * scale,
+            135 * scale,
+            48 * scale,
             bold=True,
             fill="#000000",
         )
-        id_x = pad_x + max(qw + 22 * scale, 90 * scale)
+        id_x = pad_x + max(qw + 26 * scale, 96 * scale)
         row1_h = max(row1_h, qh)
 
     _, id_h = _draw_fitted_text(
         draw,
         bc_main.upper(),
         id_x,
-        y_curr - 2 * scale,
+        y_row1,
         usable_w - (id_x - pad_x),
-        52 * scale,
+        54 * scale,
         bold=True,
         fill="#000000",
     )
-    y_curr += max(row1_h, id_h) + 14 * scale
+    row1_h = max(row1_h, id_h)
 
-    # 3. Secondary Info Row: Left (HSN / MRP / Net if not already used) + Right (Bold SKU / Batch)
+    # 3. Bottom Row (placed cleanly near bottom with balanced spacing)
+    bot_code_val = batch_val or ser_val or ""
+    bot_area_h = 132 * scale
+    y_bot = target_h - bot_area_h - 18 * scale
+
+    # 4. Middle Row placed evenly between Row 1 and Bottom Row
+    y_row2 = y_row1 + row1_h + max(18 * scale, (y_bot - (y_row1 + row1_h) - 42 * scale) // 2)
+
     left_sec_parts = []
     if hsn_val:
         left_sec_parts.append(hsn_val if "hsn" in hsn_val.lower() else f"HSN {hsn_val}")
@@ -524,67 +526,57 @@ def generate_vendor_custom_sticker(
     right_sec_parts = []
     if sku_val:
         right_sec_parts.append(sku_val)
-    if batch_val and not ser_val:
+    if batch_val and bot_code_val != batch_val:
         right_sec_parts.append(batch_val)
+    if ser_val and bot_code_val != ser_val:
+        right_sec_parts.append(ser_val)
 
     left_sec_str = "   ".join(left_sec_parts)
     right_sec_str = "   ".join(right_sec_parts)
 
-    sec_h = 0
     if right_sec_str:
-        _, rw_h = _draw_fitted_text(
+        _draw_fitted_text(
             draw,
             right_sec_str,
             pad_x,
-            y_curr + 4 * scale,
-            int(usable_w * 0.56),
+            y_row2,
+            int(usable_w * 0.58),
             34 * scale,
             bold=True,
             fill="#000000",
             align="right",
         )
-        sec_h = max(sec_h, rw_h)
-
     if left_sec_str:
-        _, lw_h = _draw_fitted_text(
+        _draw_fitted_text(
             draw,
             left_sec_str,
             pad_x,
-            y_curr + 6 * scale,
-            int(usable_w * 0.42),
+            y_row2 + 4 * scale,
+            int(usable_w * 0.40),
             24 * scale,
             bold=bool(hsn_val),
             fill="#000000",
             align="left",
         )
-        sec_h = max(sec_h, lw_h)
 
-    if sec_h > 0:
-        y_curr += sec_h + 24 * scale
-    else:
-        y_curr += 16 * scale
-
-    # 4. Bottom Systematic Row: Small Barcode + Bold Batch/Serial (left) + Bold Company Name (right)
-    bot_code_val = batch_val or ser_val or sku_val or ""
-    bot_h = max(110 * scale, target_h - y_curr - 22 * scale)
-
+    # Render Bottom Row: Small scannable barcode + Bold Batch/Serial (left) + Bold Company Name (right)
     small_bars = _render_scannable_bars_only(
         bc_main,
         scale=scale,
-        height_mm=11.0,
-        width_mm=0.34,
+        height_mm=12.0,
+        width_mm=0.35,
     )
     sb_w, sb_h = small_bars.size
-    max_sb_w = 240 * scale
-    ratio_sb = min(max_sb_w / max(1, sb_w), (bot_h * 0.85) / max(1, sb_h))
+    max_sb_w = 270 * scale
+    ratio_sb = min(max_sb_w / max(1, sb_w), (bot_area_h * 0.88) / max(1, sb_h))
     new_sb_w = max(1, int(sb_w * ratio_sb))
     new_sb_h = max(1, int(sb_h * ratio_sb))
     resized_small_bars = small_bars.resize((new_sb_w, new_sb_h), Image.Resampling.LANCZOS)
-    img.paste(resized_small_bars, (pad_x, y_curr + max(0, (bot_h - new_sb_h) // 2)))
+    img.paste(resized_small_bars, (pad_x, y_bot + max(0, (bot_area_h - new_sb_h) // 2)))
 
-    code_start_x = pad_x + new_sb_w + 18 * scale
-    comp_max_w = int(usable_w * 0.46) if comp_val else 0
-    code_avail_w = max(80 * scale, (target_w - pad_x - comp_max_w - 16 * scale) - code_start_x)
+    code_start_x = pad_x + new_sb_w + 20 * scale
+    comp_max_w = int(usable_w * 0.42) if comp_val else 0
+    code_avail_w = max(90 * scale, (target_w - pad_x - comp_max_w - 14 * scale) - code_start_x)
 
     if bot_code_val:
         code_font = _load_font(34 * scale, bold=True)
@@ -594,7 +586,7 @@ def generate_vendor_custom_sticker(
             draw,
             bot_code_val,
             code_start_x,
-            y_curr + max(0, (bot_h - ch) // 2),
+            y_bot + max(0, (bot_area_h - ch) // 2),
             code_avail_w,
             34 * scale,
             bold=True,
@@ -610,7 +602,7 @@ def generate_vendor_custom_sticker(
             draw,
             comp_val.upper(),
             target_w - pad_x - comp_max_w,
-            y_curr + max(0, (bot_h - cph) // 2),
+            y_bot + max(0, (bot_area_h - cph) // 2),
             comp_max_w,
             36 * scale,
             bold=True,
@@ -1071,15 +1063,15 @@ def render_clickable_vendor_sticker(item, key_prefix="vendor_click", top_offset_
         }}
         body {{
             margin: 0;
-            padding: 4px 0 10px 0;
+            padding: 2px 0 4px 0;
             font-family: 'Segoe UI', Arial, sans-serif;
             background: transparent;
         }}
         .sticker-card {{
-            max-width: 440px;
+            max-width: 420px;
             border: 1.5px solid #cbd5e1;
             border-radius: 8px;
-            padding: 12px;
+            padding: 8px 10px;
             background: #ffffff;
             cursor: pointer;
             transition: all 0.14s ease;
@@ -1099,7 +1091,7 @@ def render_clickable_vendor_sticker(item, key_prefix="vendor_click", top_offset_
             border: 1px solid #e2e8f0;
         }}
         .card-meta {{
-            margin-top: 10px;
+            margin-top: 7px;
             display: flex;
             justify-content: space-between;
             align-items: center;
@@ -1213,7 +1205,7 @@ def render_clickable_vendor_sticker(item, key_prefix="vendor_click", top_offset_
     </body>
     </html>
     """
-    html(comp_html, height=345)
+    html(comp_html, height=325)
 
 def build_a4_24_grid_html(slots_data, top_offset_mm=12.0, left_offset_mm=9.75, auto_print=False):
     """slots_data: list of 24 dicts {'name','barcode','b64'} or None (3 cols x 8 rows, 63.5mm x 33.9mm)."""
