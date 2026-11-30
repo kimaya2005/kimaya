@@ -479,7 +479,8 @@ def build_custom_sheet_print_html(
       - Centered header: RAUT ENTERPRISES
       - Second line: Left side Vehicle No. field + Right side Date field
       - Optional user-defined heading (if typed)
-      - Single unified table with divider gap row so upper and lower vertical lines align 100% identically
+      - Single unified table where the last column in Table 1 always prints as 'Labour Work'
+        regardless of how many custom columns are added.
     """
     heading_txt = str(custom_heading if custom_heading is not None else "").strip()
     heading_html = (
@@ -492,16 +493,19 @@ def build_custom_sheet_print_html(
     if df is not None and not df.empty:
         for col in df.columns:
             if col not in ("id", "product", "price", "history_note", "extra_info"):
-                has_val = any(str(v or "").strip() for v in df[col].tolist())
-                if has_val:
-                    extra_cols.append(col)
-        if any(str(v or "").strip() for v in df["extra_info"].tolist()) if "extra_info" in df.columns else False:
-            if "" not in extra_cols:
-                extra_cols.append("")
+                extra_cols.append(col)
 
-    extra_th_html = "".join(f"<th>{py_html.escape(str(c))}</th>" for c in extra_cols)
-    total_upper_cols = 3 + len(extra_cols)
-    big_colspan = 2 + len(extra_cols)
+    # Last column of Table 1 is always labeled 'Labour Work'
+    last_col_label = "Labour Work"
+    middle_extra_cols = extra_cols[:-1] if extra_cols else []
+
+    middle_th_html = "".join(
+        f'<th class="col-mid">{py_html.escape(str(c))}</th>' for c in middle_extra_cols
+    )
+    last_th_html = f'<th class="col-last">{py_html.escape(last_col_label)}</th>'
+
+    total_upper_cols = 3 + len(middle_extra_cols) + 1
+    big_colspan = max(1, total_upper_cols - 1)
 
     filled_rows = []
     sr_counter = 1
@@ -509,21 +513,27 @@ def build_custom_sheet_print_html(
         for _, r in df.iterrows():
             desc_val = str(r.get("product") or "").strip()
             qty_val = str(r.get("price") or "").strip()
-            ex_cells = []
-            has_ex = False
-            for c in extra_cols:
-                val = str(r.get("extra_info") if c == "" else (r.get(c) or "")).strip()
+            mid_cells = []
+            has_mid = False
+            for c in middle_extra_cols:
+                val = str(r.get(c) or "").strip()
                 if val:
-                    has_ex = True
-                ex_cells.append(f"<td>{py_html.escape(val)}</td>")
-            if any([desc_val, qty_val, has_ex]):
+                    has_mid = True
+                mid_cells.append(f'<td class="col-mid">{py_html.escape(val)}</td>')
+
+            last_val = ""
+            if extra_cols:
+                last_val = str(r.get(extra_cols[-1]) or "").strip()
+
+            if any([desc_val, qty_val, has_mid, bool(last_val)]):
                 filled_rows.append(
                     f"""
                     <tr>
                         <td class="col-sr">{sr_counter}</td>
                         <td class="col-desc">{py_html.escape(desc_val)}</td>
                         <td class="col-qty">{py_html.escape(qty_val)}</td>
-                        {"".join(ex_cells)}
+                        {"".join(mid_cells)}
+                        <td class="col-last">{py_html.escape(last_val) if last_val else "&nbsp;"}</td>
                     </tr>
                     """
                 )
@@ -531,7 +541,7 @@ def build_custom_sheet_print_html(
 
     target_min_rows = max(int(blank_rows_count or 0), len(filled_rows) + 4)
     blank_needed = max(0, target_min_rows - len(filled_rows))
-    blank_ex_cells = "".join("<td>&nbsp;</td>" for _ in extra_cols)
+    blank_mid_cells = "".join('<td class="col-mid">&nbsp;</td>' for _ in middle_extra_cols)
     for _ in range(blank_needed):
         filled_rows.append(
             f"""
@@ -539,7 +549,8 @@ def build_custom_sheet_print_html(
                 <td class="col-sr">{sr_counter}</td>
                 <td class="col-desc">&nbsp;</td>
                 <td class="col-qty">&nbsp;</td>
-                {blank_ex_cells}
+                {blank_mid_cells}
+                <td class="col-last">&nbsp;</td>
             </tr>
             """
         )
@@ -556,7 +567,7 @@ def build_custom_sheet_print_html(
             f"""
             <tr class="lower-row">
                 <td colspan="{big_colspan}" class="col-big">{big_txt}</td>
-                <td class="col-small">{small_txt}</td>
+                <td class="col-small col-last">{small_txt}</td>
             </tr>
             """
         )
@@ -680,11 +691,18 @@ def build_custom_sheet_print_html(
             font-weight: 600;
         }}
         .col-desc {{
-            width: 58%;
+            width: 52%;
         }}
         .col-qty {{
             width: 14%;
             text-align: center;
+        }}
+        .col-mid {{
+            text-align: left;
+        }}
+        .col-last {{
+            width: 24%;
+            text-align: left;
         }}
         tr.pen-row td {{
             height: 34px;
@@ -727,7 +745,8 @@ def build_custom_sheet_print_html(
                 <th class="col-sr">Sr. No.</th>
                 <th class="col-desc">Description</th>
                 <th class="col-qty">Quantity</th>
-                {extra_th_html}
+                {middle_th_html}
+                {last_th_html}
             </tr>
         </thead>
         <tbody>
