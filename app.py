@@ -1,5 +1,6 @@
 import sqlite3
 import json
+import html as py_html
 import streamlit as st
 import pandas as pd
 from barcode import Code128
@@ -300,6 +301,252 @@ def inject_print_css():
         unsafe_allow_html=True,
     )
 
+def build_custom_sheet_print_html(page_title, df, description_text, auto_print=False):
+    """Builds a clean A4-friendly printable document containing the table and description."""
+    safe_title = py_html.escape(str(page_title or "Sheet"))
+    rows_html = []
+
+    if df is not None and not df.empty:
+        for idx, (_, r) in enumerate(df.iterrows(), start=1):
+            raw_id = r.get("id")
+            row_id = str(int(raw_id)) if pd.notna(raw_id) and str(raw_id).strip() != "" else str(idx)
+            prod = py_html.escape(str(r.get("product") or ""))
+            hist = py_html.escape(str(r.get("history_note") or ""))
+            price = py_html.escape(str(r.get("price") or ""))
+            extra = py_html.escape(str(r.get("extra_info") or ""))
+            if any([prod, hist, price, extra]):
+                rows_html.append(
+                    f"""
+                    <tr>
+                        <td>{py_html.escape(row_id)}</td>
+                        <td>{prod}</td>
+                        <td>{hist}</td>
+                        <td>{price}</td>
+                        <td>{extra}</td>
+                    </tr>
+                    """
+                )
+
+    if not rows_html:
+        rows_html.append(
+            """
+            <tr>
+                <td colspan="5" style="text-align:center; color:#64748b; padding:14px;">
+                    No table rows entered on this page.
+                </td>
+            </tr>
+            """
+        )
+
+    safe_desc = py_html.escape(str(description_text or "").strip())
+    desc_block = (
+        f'<div class="desc-box">{safe_desc}</div>'
+        if safe_desc
+        else '<div class="desc-box empty-desc">No description added.</div>'
+    )
+
+    print_script = (
+        """
+        <script>
+            window.onload = function() {
+                setTimeout(function() {
+                    window.focus();
+                    window.print();
+                }, 250);
+            };
+        </script>
+        """
+        if auto_print
+        else ""
+    )
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>{safe_title} - Print</title>
+    <style>
+        @page {{
+            size: A4 portrait;
+            margin: 12mm;
+        }}
+        * {{
+            box-sizing: border-box;
+        }}
+        body {{
+            font-family: 'Segoe UI', Arial, sans-serif;
+            color: #0f172a;
+            background: #ffffff;
+            margin: 0;
+            padding: 12px;
+        }}
+        .sheet-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            border-bottom: 2px solid #1e293b;
+            padding-bottom: 8px;
+            margin-bottom: 14px;
+        }}
+        .sheet-header h1 {{
+            margin: 0;
+            font-size: 20px;
+            font-weight: 700;
+        }}
+        .brand-tag {{
+            font-size: 12px;
+            color: #475569;
+            font-weight: 600;
+        }}
+        .section-title {{
+            font-size: 14px;
+            font-weight: 700;
+            margin: 14px 0 8px 0;
+            color: #1e293b;
+        }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 16px;
+            font-size: 12px;
+        }}
+        th, td {{
+            border: 1px solid #94a3b8;
+            padding: 7px 9px;
+            text-align: left;
+            vertical-align: top;
+            word-break: break-word;
+        }}
+        th {{
+            background: #f1f5f9;
+            font-weight: 700;
+            color: #0f172a;
+        }}
+        tr:nth-child(even) td {{
+            background: #f8fafc;
+        }}
+        .desc-box {{
+            border: 1px solid #94a3b8;
+            border-radius: 6px;
+            padding: 10px 12px;
+            background: #f8fafc;
+            white-space: pre-wrap;
+            font-size: 12.5px;
+            line-height: 1.5;
+            min-height: 54px;
+        }}
+        .empty-desc {{
+            color: #64748b;
+            font-style: italic;
+        }}
+        .no-print-bar {{
+            margin-bottom: 12px;
+            text-align: right;
+        }}
+        .btn-print-now {{
+            background: #16a34a;
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            padding: 7px 14px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+        }}
+        @media print {{
+            body {{
+                padding: 0;
+            }}
+            .no-print-bar {{
+                display: none !important;
+            }}
+        }}
+    </style>
+</head>
+<body>
+    <div class="no-print-bar">
+        <button type="button" class="btn-print-now" onclick="window.print()">🖨️ Print Sheet</button>
+    </div>
+    <div class="sheet-header">
+        <h1>{safe_title}</h1>
+        <span class="brand-tag">Raut Enterprise</span>
+    </div>
+
+    <div class="section-title">📊 Sheet Table</div>
+    <table>
+        <thead>
+            <tr>
+                <th style="width: 8%;">ID</th>
+                <th style="width: 26%;">Product</th>
+                <th style="width: 24%;">History</th>
+                <th style="width: 14%;">Price</th>
+                <th style="width: 28%;">Other / Info</th>
+            </tr>
+        </thead>
+        <tbody>
+            {"".join(rows_html)}
+        </tbody>
+    </table>
+
+    <div class="section-title">📝 Description</div>
+    {desc_block}
+    {print_script}
+</body>
+</html>"""
+
+def render_print_custom_sheet_button(page_title, df, description_text, key_suffix="sheet_print"):
+    """Renders a Print Sheet button that opens a dedicated print window for table + description."""
+    doc_html = build_custom_sheet_print_html(page_title, df, description_text, auto_print=True)
+    payload_json = json.dumps(doc_html)
+    comp_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8" />
+    <style>
+        body {{
+            margin: 0;
+            padding: 0;
+            background: transparent;
+            font-family: 'Segoe UI', Arial, sans-serif;
+        }}
+        .print-btn {{
+            width: 100%;
+            background: #16a34a;
+            color: #ffffff;
+            border: none;
+            border-radius: 8px;
+            padding: 8px 14px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            line-height: 1.5;
+        }}
+        .print-btn:hover {{
+            background: #15803d;
+        }}
+    </style>
+    </head>
+    <body>
+        <button type="button" class="print-btn" onclick="openSheetPrint_{key_suffix}()">🖨️ Print Sheet</button>
+        <script>
+            const sheetDocHtml_{key_suffix} = {payload_json};
+            function openSheetPrint_{key_suffix}() {{
+                const win = window.open("", "_blank", "width=900,height=1050");
+                if (!win) {{
+                    alert("Browser ne popup block kiya hai. Please allow popups ya Download Print Sheet (.html) use karein.");
+                    return;
+                }}
+                win.document.open();
+                win.document.write(sheetDocHtml_{key_suffix});
+                win.document.close();
+            }}
+        </script>
+    </body>
+    </html>
+    """
+    html(comp_html, height=44)
+
 def _load_font(size_px, bold=True):
     font_paths = (
         [
@@ -392,7 +639,6 @@ def generate_custom_barcode_image(item_name, barcode_text, price_text=""):
     name_str = str(item_name or "").strip().upper()
     price_str = _format_price_slash(price_text)
 
-    font_title = _load_font(24 * scale, bold=True)
     font_price = _load_font(24 * scale, bold=True)
     font_code = _load_font(18 * scale, bold=True)
 
@@ -2217,7 +2463,7 @@ else:
             key=f"manual_excel_table_{active_page_id}",
         )
 
-        col_t1, col_t2, col_t3 = st.columns(3)
+        col_t1, col_t2, col_t3, col_t4 = st.columns(4)
         with col_t1:
             if st.button("💾 Save Table", type="primary", key=f"save_tbl_{active_page_id}"):
                 conn = get_db_connection()
@@ -2254,6 +2500,14 @@ else:
             )
 
         with col_t3:
+            render_print_custom_sheet_button(
+                page_title=selected_page_name,
+                df=edited_df,
+                description_text=curr_desc,
+                key_suffix=f"sheet_print_{active_page_id}",
+            )
+
+        with col_t4:
             if st.button("🗑️ Clear All Rows", key=f"clr_rows_{active_page_id}"):
                 conn = get_db_connection()
                 c = conn.cursor()
@@ -2323,22 +2577,40 @@ else:
             key=f"page_description_area_{active_page_id}",
         )
 
-        if st.button("💾 Save Description", key=f"save_desc_{active_page_id}"):
-            conn = get_db_connection()
-            c = conn.cursor()
-            c.execute(
-                """
-                UPDATE custom_pages
-                SET description_text = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (desc_input, st.session_state.username, active_page_id),
+        col_d_save, col_d_print = st.columns(2)
+        with col_d_save:
+            if st.button("💾 Save Description", key=f"save_desc_{active_page_id}"):
+                conn = get_db_connection()
+                c = conn.cursor()
+                c.execute(
+                    """
+                    UPDATE custom_pages
+                    SET description_text = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (desc_input, st.session_state.username, active_page_id),
+                )
+                conn.commit()
+                conn.close()
+                log_activity(st.session_state.username, "SHEET_DESC_SAVE", f"Saved description on page '{selected_page_name}'.")
+                st.success("✅ Description save ho gaya!")
+                st.rerun()
+
+        with col_d_print:
+            printable_sheet_html = build_custom_sheet_print_html(
+                page_title=selected_page_name,
+                df=edited_df,
+                description_text=desc_input,
+                auto_print=False,
             )
-            conn.commit()
-            conn.close()
-            log_activity(st.session_state.username, "SHEET_DESC_SAVE", f"Saved description on page '{selected_page_name}'.")
-            st.success("✅ Description save ho gaya!")
-            st.rerun()
+            safe_fname = selected_page_name.lower().replace(" ", "_")
+            st.download_button(
+                label="📄 Download Print Sheet (.html)",
+                data=printable_sheet_html.encode("utf-8"),
+                file_name=f"{safe_fname}_print.html",
+                mime="text/html",
+                key=f"dl_print_html_{active_page_id}",
+            )
 
     # --- FOLDER 1: NORMAL APP BARCODES (STORAGE, PRINT 24-STICKER, CREATE, EDIT/DELETE) ---
     elif menu == "📦 Barcode Folder":
