@@ -445,7 +445,7 @@ def _extract_live_editor_df(page_id, db_df):
 
 
 def _parse_lower_rows_from_desc(description_text):
-    """Parses optional lower table lines stored in description_text without forcing any heading."""
+    """Parses optional lower table rows stored in description_text without forcing any heading."""
     raw = str(description_text or "").strip()
     if not raw:
         return []
@@ -461,7 +461,7 @@ def _parse_lower_rows_from_desc(description_text):
     for line in raw.splitlines():
         clean_l = line.strip()
         if clean_l:
-            rows.append({"col_a": clean_l, "col_b": "", "col_c": ""})
+            rows.append({"col_a": clean_l, "col_b": ""})
     return rows
 
 
@@ -471,6 +471,7 @@ def build_custom_sheet_print_html(
     description_text,
     custom_heading="",
     blank_rows_count=12,
+    lower_rows_count=6,
     auto_print=False,
 ):
     """
@@ -478,9 +479,8 @@ def build_custom_sheet_print_html(
       - Centered header: RAUT ENTERPRISES
       - Second line: Left side Date field + Right side Vehicle No. field
       - Optional user-defined heading (if typed)
-      - Columns: Sr. No. (small), Description (large), Quantity (medium), plus any extra column with values
-      - Blank rows for pen writing when empty or partially filled
-      - Second table with 2 rows: 1 large row + 1 small row
+      - Main table: Sr. No. (small), Description (large), Quantity (medium), plus any extra column with values
+      - Lower table: 2 columns (1 large column + 1 small column) and 5-6 rows (default 6)
     """
     heading_txt = str(custom_heading if custom_heading is not None else "").strip()
     heading_html = (
@@ -544,23 +544,26 @@ def build_custom_sheet_print_html(
         )
         sr_counter += 1
 
+    lower_rows_num = max(5, min(6, int(lower_rows_count or 6)))
     lower_items = _parse_lower_rows_from_desc(description_text)
-    row1_txt = py_html.escape(str(lower_items[0].get("col_a") or "")) if len(lower_items) >= 1 else "&nbsp;"
-    row2_txt = py_html.escape(str(lower_items[1].get("col_a") or "")) if len(lower_items) >= 2 else "&nbsp;"
-    if not row1_txt.strip():
-        row1_txt = "&nbsp;"
-    if not row2_txt.strip():
-        row2_txt = "&nbsp;"
+    lower_tr_html = []
+    for idx_r in range(lower_rows_num):
+        item_r = lower_items[idx_r] if idx_r < len(lower_items) and isinstance(lower_items[idx_r], dict) else {}
+        big_txt = py_html.escape(str(item_r.get("col_a") or "").strip()) or "&nbsp;"
+        small_txt = py_html.escape(str(item_r.get("col_b") or "").strip()) or "&nbsp;"
+        lower_tr_html.append(
+            f"""
+            <tr>
+                <td class="col-big">{big_txt}</td>
+                <td class="col-small">{small_txt}</td>
+            </tr>
+            """
+        )
 
     lower_table_block = f"""
     <table class="lower-table">
         <tbody>
-            <tr class="big-row">
-                <td>{row1_txt}</td>
-            </tr>
-            <tr class="small-row">
-                <td>{row2_txt}</td>
-            </tr>
+            {"".join(lower_tr_html)}
         </tbody>
     </table>
     """
@@ -694,11 +697,14 @@ def build_custom_sheet_print_html(
         .lower-table {{
             margin-bottom: 0;
         }}
-        .lower-table tr.big-row td {{
-            height: 78px;
+        .lower-table td {{
+            height: 34px;
         }}
-        .lower-table tr.small-row td {{
-            height: 36px;
+        .lower-table .col-big {{
+            width: 74%;
+        }}
+        .lower-table .col-small {{
+            width: 26%;
         }}
         @media print {{
             body {{
@@ -745,6 +751,7 @@ def render_inline_custom_sheet_print_panel(
     description_text,
     custom_heading="",
     blank_rows_count=12,
+    lower_rows_count=6,
 ):
     """Renders an inline printable sheet card directly on the page."""
     doc_html = build_custom_sheet_print_html(
@@ -753,10 +760,11 @@ def render_inline_custom_sheet_print_panel(
         description_text=description_text,
         custom_heading=custom_heading,
         blank_rows_count=blank_rows_count,
+        lower_rows_count=lower_rows_count,
         auto_print=False,
     )
-    row_count = max(int(blank_rows_count or 0), len(df) if df is not None else 0, 6)
-    frame_h = min(1300, max(420, row_count * 36 + 260))
+    row_count = max(int(blank_rows_count or 0), len(df) if df is not None else 0, 6) + int(lower_rows_count or 6)
+    frame_h = min(1350, max(450, row_count * 36 + 260))
     html(doc_html, height=frame_h, scrolling=True)
 
 
@@ -2956,10 +2964,10 @@ else:
                         st.rerun()
 
         st.markdown("---")
-        c_h1, c_h2 = st.columns([3, 1])
+        c_h1, c_h2, c_h3 = st.columns([2.5, 1, 1])
         with c_h1:
             print_custom_heading = st.text_input(
-                "✍️ Print Sheet Ki Extra Heading (Optional — Raut Enterprises, Date & Vehicle No. upar apne aap aayega)",
+                "✍️ Print Sheet Ki Extra Heading (Optional)",
                 value="",
                 placeholder="Yahan extra heading likhein ya khali chhodein...",
                 key=f"custom_print_heading_{active_page_id}",
@@ -2973,41 +2981,49 @@ else:
                 step=1,
                 key=f"pen_blank_rows_{active_page_id}",
             )
+        with c_h3:
+            lower_rows_count = st.number_input(
+                "📋 Neeche Table Rows",
+                min_value=5,
+                max_value=6,
+                value=6,
+                step=1,
+                key=f"lower_rows_count_{active_page_id}",
+            )
 
         parsed_lower = _parse_lower_rows_from_desc(curr_desc)
-        r1_val = str(parsed_lower[0].get("col_a") or "") if len(parsed_lower) >= 1 else ""
-        r2_val = str(parsed_lower[1].get("col_a") or "") if len(parsed_lower) >= 2 else ""
-
-        lower_df_init = pd.DataFrame([
-            {"col_a": r1_val},
-            {"col_a": r2_val},
-        ])
+        lower_init_list = []
+        for idx_l in range(int(lower_rows_count)):
+            item_l = parsed_lower[idx_l] if idx_l < len(parsed_lower) and isinstance(parsed_lower[idx_l], dict) else {}
+            lower_init_list.append({
+                "col_a": str(item_l.get("col_a") or ""),
+                "col_b": str(item_l.get("col_b") or ""),
+            })
+        lower_df_init = pd.DataFrame(lower_init_list)
 
         edited_lower_df = st.data_editor(
             lower_df_init,
             use_container_width=True,
             num_rows="fixed",
-            height=120,
+            height=240,
             column_config={
-                "col_a": st.column_config.TextColumn("Badi Row (1st) / Choti Row (2nd)"),
+                "col_a": st.column_config.TextColumn("Bada Column", width="large"),
+                "col_b": st.column_config.TextColumn("Chota Column", width="small"),
             },
             key=f"lower_blank_heading_table_{active_page_id}",
         )
 
-        lower_json_val = json.dumps({
-            "lower_rows": [
-                {
-                    "col_a": str(edited_lower_df.iloc[0].get("col_a") or "").strip() if len(edited_lower_df) > 0 else "",
-                    "col_b": "",
-                    "col_c": "",
-                },
-                {
-                    "col_a": str(edited_lower_df.iloc[1].get("col_a") or "").strip() if len(edited_lower_df) > 1 else "",
-                    "col_b": "",
-                    "col_c": "",
-                },
-            ]
-        })
+        saved_lower_rows = []
+        for idx_l in range(int(lower_rows_count)):
+            if idx_l < len(edited_lower_df):
+                r_l = edited_lower_df.iloc[idx_l]
+                saved_lower_rows.append({
+                    "col_a": str(r_l.get("col_a") or "").strip(),
+                    "col_b": str(r_l.get("col_b") or "").strip(),
+                })
+            else:
+                saved_lower_rows.append({"col_a": "", "col_b": ""})
+        lower_json_val = json.dumps({"lower_rows": saved_lower_rows})
 
         col_d_save, col_d_print = st.columns(2)
         with col_d_save:
@@ -3036,6 +3052,7 @@ else:
                 description_text=lower_json_val,
                 custom_heading=print_custom_heading,
                 blank_rows_count=int(pen_blank_rows),
+                lower_rows_count=int(lower_rows_count),
                 auto_print=False,
             )
             safe_fname = selected_page_name.lower().replace(" ", "_")
@@ -3057,6 +3074,7 @@ else:
                 description_text=lower_json_val,
                 custom_heading=print_custom_heading,
                 blank_rows_count=int(pen_blank_rows),
+                lower_rows_count=int(lower_rows_count),
             )
 
     # --- FOLDER 1: NORMAL APP BARCODES (STORAGE, PRINT 24-STICKER, CREATE, EDIT/DELETE) ---
