@@ -349,16 +349,15 @@ def build_custom_sheet_print_html(
     df,
     description_text,
     custom_heading="",
-    custom_headers=None,
     blank_rows_count=12,
     auto_print=False,
 ):
     """
     Builds a clean printable sheet with:
       - User-defined heading (or none if left blank)
-      - Blank or custom column headers (no forced Product/History/Price/Other headers)
-      - Blank rows for pen writing when empty/partial
-      - Clean description area at the bottom for pen writing when empty
+      - 4 columns: Sr. No. (small), Description (large), Quantity (medium), Box (large)
+      - Blank rows for pen writing when empty or partially filled
+      - Clean bottom notes/box area for pen writing when empty
     """
     heading_txt = str(custom_heading if custom_heading is not None else "").strip()
     heading_html = (
@@ -367,31 +366,40 @@ def build_custom_sheet_print_html(
         else '<div class="sheet-heading blank-heading">&nbsp;</div>'
     )
 
-    if custom_headers and isinstance(custom_headers, list) and len(custom_headers) > 0:
-        cols = [str(h) for h in custom_headers]
-    else:
-        cols = ["", "", "", "", ""]
-
-    col_count = len(cols)
-    th_cells = "".join(f"<th>{py_html.escape(c)}</th>" for c in cols)
-
     filled_rows = []
+    sr_counter = 1
     if df is not None and not df.empty:
-        data_cols = [c for c in ["product", "history_note", "price", "extra_info"] if c in df.columns]
         for _, r in df.iterrows():
-            vals = [str(r.get(dc) or "").strip() for dc in data_cols]
-            if any(vals):
-                row_cells = []
-                for idx in range(col_count):
-                    val = vals[idx] if idx < len(vals) else ""
-                    row_cells.append(f"<td>{py_html.escape(val)}</td>")
-                filled_rows.append(f"<tr>{''.join(row_cells)}</tr>")
+            desc_val = str(r.get("product") or "").strip()
+            qty_val = str(r.get("price") or "").strip()
+            box_val = str(r.get("extra_info") or r.get("history_note") or "").strip()
+            if any([desc_val, qty_val, box_val]):
+                filled_rows.append(
+                    f"""
+                    <tr>
+                        <td class="col-sr">{sr_counter}</td>
+                        <td class="col-desc">{py_html.escape(desc_val)}</td>
+                        <td class="col-qty">{py_html.escape(qty_val)}</td>
+                        <td class="col-box">{py_html.escape(box_val)}</td>
+                    </tr>
+                    """
+                )
+                sr_counter += 1
 
     target_min_rows = max(int(blank_rows_count or 0), len(filled_rows) + 4)
     blank_needed = max(0, target_min_rows - len(filled_rows))
     for _ in range(blank_needed):
-        blank_cells = "".join("<td>&nbsp;</td>" for _ in range(col_count))
-        filled_rows.append(f'<tr class="pen-row">{blank_cells}</tr>')
+        filled_rows.append(
+            f"""
+            <tr class="pen-row">
+                <td class="col-sr">{sr_counter}</td>
+                <td class="col-desc">&nbsp;</td>
+                <td class="col-qty">&nbsp;</td>
+                <td class="col-box">&nbsp;</td>
+            </tr>
+            """
+        )
+        sr_counter += 1
 
     safe_desc = str(description_text or "").strip()
     if safe_desc:
@@ -463,7 +471,7 @@ def build_custom_sheet_print_html(
         table {{
             width: 100%;
             border-collapse: collapse;
-            margin-bottom: 18px;
+            margin-bottom: 16px;
             table-layout: fixed;
         }}
         th, td {{
@@ -477,10 +485,25 @@ def build_custom_sheet_print_html(
         th {{
             background: #f8fafc;
             font-weight: 700;
-            height: 32px;
+            height: 34px;
+        }}
+        .col-sr {{
+            width: 9%;
+            text-align: center;
+            font-weight: 600;
+        }}
+        .col-desc {{
+            width: 39%;
+        }}
+        .col-qty {{
+            width: 16%;
+            text-align: center;
+        }}
+        .col-box {{
+            width: 36%;
         }}
         tr.pen-row td {{
-            height: 30px;
+            height: 34px;
             background: #ffffff;
         }}
         .desc-box {{
@@ -491,10 +514,10 @@ def build_custom_sheet_print_html(
             white-space: pre-wrap;
             font-size: 12.5px;
             line-height: 1.5;
-            min-height: 130px;
+            min-height: 120px;
         }}
         .desc-box.pen-desc {{
-            min-height: 150px;
+            min-height: 140px;
         }}
         @media print {{
             body {{
@@ -513,7 +536,12 @@ def build_custom_sheet_print_html(
     {heading_html}
     <table>
         <thead>
-            <tr>{th_cells}</tr>
+            <tr>
+                <th class="col-sr">Sr. No.</th>
+                <th class="col-desc">Description</th>
+                <th class="col-qty">Quantity</th>
+                <th class="col-box">Box</th>
+            </tr>
         </thead>
         <tbody>
             {"".join(filled_rows)}
@@ -529,7 +557,6 @@ def render_inline_custom_sheet_print_panel(
     df,
     description_text,
     custom_heading="",
-    custom_headers=None,
     blank_rows_count=12,
 ):
     """Renders an inline printable sheet card directly on the page."""
@@ -538,12 +565,11 @@ def render_inline_custom_sheet_print_panel(
         df=df,
         description_text=description_text,
         custom_heading=custom_heading,
-        custom_headers=custom_headers,
         blank_rows_count=blank_rows_count,
         auto_print=False,
     )
     row_count = max(int(blank_rows_count or 0), len(df) if df is not None else 0, 6)
-    frame_h = min(1300, max(420, row_count * 34 + 260))
+    frame_h = min(1300, max(420, row_count * 36 + 260))
     html(doc_html, height=frame_h, scrolling=True)
 
 def _load_font(size_px, bold=True):
@@ -2460,11 +2486,11 @@ else:
             height=240,
             disabled=["id"],
             column_config={
-                "id": st.column_config.NumberColumn("ID", width="small"),
-                "product": st.column_config.TextColumn("Product"),
+                "id": st.column_config.NumberColumn("Sr. No.", width="small"),
+                "product": st.column_config.TextColumn("Description"),
+                "price": st.column_config.TextColumn("Quantity", width="small"),
+                "extra_info": st.column_config.TextColumn("Box"),
                 "history_note": st.column_config.TextColumn("History"),
-                "price": st.column_config.TextColumn("Price"),
-                "extra_info": st.column_config.TextColumn("Other / Info"),
             },
             key=f"manual_excel_table_{active_page_id}",
         )
@@ -2524,22 +2550,22 @@ else:
         if not sheet_df.empty:
             with st.expander("✏️ Edit or Delete Specific Row"):
                 row_options = {
-                    f"Row #{int(r['id'])} — {r['product'] or '(Empty)'} | {r['price'] or '-'}": int(r["id"])
+                    f"Row #{int(r['id'])} — {r['product'] or '(Empty)'} | Qty: {r['price'] or '-'}": int(r["id"])
                     for _, r in sheet_df.iterrows()
                 }
                 sel_label = st.selectbox("Select Row", list(row_options.keys()), key=f"sel_sheet_row_{active_page_id}")
                 sel_row_id = row_options[sel_label]
                 curr_row = sheet_df[sheet_df["id"] == sel_row_id].iloc[0]
 
-                e1, e2, e3, e4 = st.columns(4)
+                e1, e2, e3 = st.columns(3)
                 with e1:
-                    ed_prod = st.text_input("Product", value=str(curr_row["product"] or ""), key=f"ed_prod_{active_page_id}_{sel_row_id}")
+                    ed_prod = st.text_input("Description", value=str(curr_row["product"] or ""), key=f"ed_prod_{active_page_id}_{sel_row_id}")
                 with e2:
-                    ed_hist = st.text_input("History", value=str(curr_row["history_note"] or ""), key=f"ed_hist_{active_page_id}_{sel_row_id}")
+                    ed_price = st.text_input("Quantity", value=str(curr_row["price"] or ""), key=f"ed_price_{active_page_id}_{sel_row_id}")
                 with e3:
-                    ed_price = st.text_input("Price", value=str(curr_row["price"] or ""), key=f"ed_price_{active_page_id}_{sel_row_id}")
-                with e4:
-                    ed_extra = st.text_input("Other / Info", value=str(curr_row["extra_info"] or ""), key=f"ed_extra_{active_page_id}_{sel_row_id}")
+                    ed_extra = st.text_input("Box", value=str(curr_row["extra_info"] or ""), key=f"ed_extra_{active_page_id}_{sel_row_id}")
+
+                ed_hist = str(curr_row["history_note"] or "")
 
                 b_upd, b_del = st.columns(2)
                 with b_upd:
@@ -2572,7 +2598,7 @@ else:
                         st.rerun()
 
         st.markdown("---")
-        c_h1, c_h2, c_h3 = st.columns([2, 2, 1])
+        c_h1, c_h2 = st.columns([3, 1])
         with c_h1:
             print_custom_heading = st.text_input(
                 "✍️ Print Sheet Ki Heading (Apni marzi se likhein ya khali chhodein)",
@@ -2581,13 +2607,6 @@ else:
                 key=f"custom_print_heading_{active_page_id}",
             )
         with c_h2:
-            print_custom_cols_str = st.text_input(
-                "📋 Table Column Headings (Optional — comma se alag karein, warna khali rahenge)",
-                value="",
-                placeholder="e.g. Sr. No., Item, Qty, Rate  (ya khali chhodein)",
-                key=f"custom_print_cols_{active_page_id}",
-            )
-        with c_h3:
             pen_blank_rows = st.number_input(
                 "🖊️ Khali Rows",
                 min_value=0,
@@ -2597,14 +2616,8 @@ else:
                 key=f"pen_blank_rows_{active_page_id}",
             )
 
-        parsed_custom_headers = (
-            [col.strip() for col in print_custom_cols_str.split(",")]
-            if print_custom_cols_str.strip()
-            else ["", "", "", "", ""]
-        )
-
         desc_input = st.text_area(
-            f"📝 Description ({selected_page_name})",
+            f"📝 Description / Notes ({selected_page_name})",
             value=curr_desc,
             height=140,
             placeholder="Yahan description likhein (agar khali chhodengi toh print mein pen se likhne ke liye jagah aayegi)...",
@@ -2637,7 +2650,6 @@ else:
                 df=live_df_for_dl,
                 description_text=desc_input,
                 custom_heading=print_custom_heading,
-                custom_headers=parsed_custom_headers,
                 blank_rows_count=int(pen_blank_rows),
                 auto_print=False,
             )
@@ -2659,7 +2671,6 @@ else:
                 df=live_df_for_print,
                 description_text=desc_input,
                 custom_heading=print_custom_heading,
-                custom_headers=parsed_custom_headers,
                 blank_rows_count=int(pen_blank_rows),
             )
 
