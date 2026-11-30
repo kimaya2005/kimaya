@@ -344,49 +344,60 @@ def _extract_live_editor_df(page_id, db_df):
 
     return df_out
 
-def build_custom_sheet_print_html(page_title, df, description_text, auto_print=False):
-    """Builds a clean A4-friendly printable document containing the table and description."""
-    safe_title = py_html.escape(str(page_title or "Sheet"))
-    rows_html = []
-
-    if df is not None and not df.empty:
-        for idx, (_, r) in enumerate(df.iterrows(), start=1):
-            raw_id = r.get("id")
-            row_id = str(int(raw_id)) if pd.notna(raw_id) and str(raw_id).strip() != "" else str(idx)
-            prod = py_html.escape(str(r.get("product") or ""))
-            hist = py_html.escape(str(r.get("history_note") or ""))
-            price = py_html.escape(str(r.get("price") or ""))
-            extra = py_html.escape(str(r.get("extra_info") or ""))
-            if any([prod, hist, price, extra]):
-                rows_html.append(
-                    f"""
-                    <tr>
-                        <td>{py_html.escape(row_id)}</td>
-                        <td>{prod}</td>
-                        <td>{hist}</td>
-                        <td>{price}</td>
-                        <td>{extra}</td>
-                    </tr>
-                    """
-                )
-
-    if not rows_html:
-        rows_html.append(
-            """
-            <tr>
-                <td colspan="5" style="text-align:center; color:#64748b; padding:14px;">
-                    No table rows entered on this page.
-                </td>
-            </tr>
-            """
-        )
-
-    safe_desc = py_html.escape(str(description_text or "").strip())
-    desc_block = (
-        f'<div class="desc-box">{safe_desc}</div>'
-        if safe_desc
-        else '<div class="desc-box empty-desc">No description added.</div>'
+def build_custom_sheet_print_html(
+    page_title,
+    df,
+    description_text,
+    custom_heading="",
+    custom_headers=None,
+    blank_rows_count=12,
+    auto_print=False,
+):
+    """
+    Builds a clean printable sheet with:
+      - User-defined heading (or none if left blank)
+      - Blank or custom column headers (no forced Product/History/Price/Other headers)
+      - Blank rows for pen writing when empty/partial
+      - Clean description area at the bottom for pen writing when empty
+    """
+    heading_txt = str(custom_heading if custom_heading is not None else "").strip()
+    heading_html = (
+        f'<div class="sheet-heading">{py_html.escape(heading_txt)}</div>'
+        if heading_txt
+        else '<div class="sheet-heading blank-heading">&nbsp;</div>'
     )
+
+    if custom_headers and isinstance(custom_headers, list) and len(custom_headers) > 0:
+        cols = [str(h) for h in custom_headers]
+    else:
+        cols = ["", "", "", "", ""]
+
+    col_count = len(cols)
+    th_cells = "".join(f"<th>{py_html.escape(c)}</th>" for c in cols)
+
+    filled_rows = []
+    if df is not None and not df.empty:
+        data_cols = [c for c in ["product", "history_note", "price", "extra_info"] if c in df.columns]
+        for _, r in df.iterrows():
+            vals = [str(r.get(dc) or "").strip() for dc in data_cols]
+            if any(vals):
+                row_cells = []
+                for idx in range(col_count):
+                    val = vals[idx] if idx < len(vals) else ""
+                    row_cells.append(f"<td>{py_html.escape(val)}</td>")
+                filled_rows.append(f"<tr>{''.join(row_cells)}</tr>")
+
+    target_min_rows = max(int(blank_rows_count or 0), len(filled_rows) + 4)
+    blank_needed = max(0, target_min_rows - len(filled_rows))
+    for _ in range(blank_needed):
+        blank_cells = "".join("<td>&nbsp;</td>" for _ in range(col_count))
+        filled_rows.append(f'<tr class="pen-row">{blank_cells}</tr>')
+
+    safe_desc = str(description_text or "").strip()
+    if safe_desc:
+        desc_block = f'<div class="desc-box">{py_html.escape(safe_desc)}</div>'
+    else:
+        desc_block = '<div class="desc-box pen-desc">&nbsp;</div>'
 
     print_script = (
         """
@@ -407,7 +418,7 @@ def build_custom_sheet_print_html(page_title, df, description_text, auto_print=F
 <html>
 <head>
     <meta charset="utf-8" />
-    <title>{safe_title} - Print</title>
+    <title>Print Sheet</title>
     <style>
         @page {{
             size: A4 portrait;
@@ -423,67 +434,8 @@ def build_custom_sheet_print_html(page_title, df, description_text, auto_print=F
             margin: 0;
             padding: 12px;
         }}
-        .sheet-header {{
-            display: flex;
-            justify-content: space-between;
-            align-items: baseline;
-            border-bottom: 2px solid #1e293b;
-            padding-bottom: 8px;
-            margin-bottom: 14px;
-        }}
-        .sheet-header h1 {{
-            margin: 0;
-            font-size: 20px;
-            font-weight: 700;
-        }}
-        .brand-tag {{
-            font-size: 12px;
-            color: #475569;
-            font-weight: 600;
-        }}
-        .section-title {{
-            font-size: 14px;
-            font-weight: 700;
-            margin: 14px 0 8px 0;
-            color: #1e293b;
-        }}
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            margin-bottom: 16px;
-            font-size: 12px;
-        }}
-        th, td {{
-            border: 1px solid #94a3b8;
-            padding: 7px 9px;
-            text-align: left;
-            vertical-align: top;
-            word-break: break-word;
-        }}
-        th {{
-            background: #f1f5f9;
-            font-weight: 700;
-            color: #0f172a;
-        }}
-        tr:nth-child(even) td {{
-            background: #f8fafc;
-        }}
-        .desc-box {{
-            border: 1px solid #94a3b8;
-            border-radius: 6px;
-            padding: 10px 12px;
-            background: #f8fafc;
-            white-space: pre-wrap;
-            font-size: 12.5px;
-            line-height: 1.5;
-            min-height: 54px;
-        }}
-        .empty-desc {{
-            color: #64748b;
-            font-style: italic;
-        }}
         .no-print-bar {{
-            margin-bottom: 12px;
+            margin-bottom: 10px;
             text-align: right;
         }}
         .btn-print-now {{
@@ -495,6 +447,54 @@ def build_custom_sheet_print_html(page_title, df, description_text, auto_print=F
             font-size: 12px;
             font-weight: 700;
             cursor: pointer;
+        }}
+        .sheet-heading {{
+            font-size: 20px;
+            font-weight: 700;
+            color: #0f172a;
+            border-bottom: 2px solid #334155;
+            padding-bottom: 6px;
+            margin-bottom: 14px;
+            min-height: 30px;
+        }}
+        .sheet-heading.blank-heading {{
+            border-bottom: 1px dashed #94a3b8;
+        }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 18px;
+            table-layout: fixed;
+        }}
+        th, td {{
+            border: 1px solid #475569;
+            padding: 8px 10px;
+            text-align: left;
+            vertical-align: top;
+            word-break: break-word;
+            font-size: 12px;
+        }}
+        th {{
+            background: #f8fafc;
+            font-weight: 700;
+            height: 32px;
+        }}
+        tr.pen-row td {{
+            height: 30px;
+            background: #ffffff;
+        }}
+        .desc-box {{
+            border: 1px solid #475569;
+            border-radius: 4px;
+            padding: 10px 12px;
+            background: #ffffff;
+            white-space: pre-wrap;
+            font-size: 12.5px;
+            line-height: 1.5;
+            min-height: 130px;
+        }}
+        .desc-box.pen-desc {{
+            min-height: 150px;
         }}
         @media print {{
             body {{
@@ -510,38 +510,40 @@ def build_custom_sheet_print_html(page_title, df, description_text, auto_print=F
     <div class="no-print-bar">
         <button type="button" class="btn-print-now" onclick="window.print()">🖨️ Print / Xerox Now</button>
     </div>
-    <div class="sheet-header">
-        <h1>{safe_title}</h1>
-        <span class="brand-tag">Raut Enterprise</span>
-    </div>
-
-    <div class="section-title">📊 Sheet Table</div>
+    {heading_html}
     <table>
         <thead>
-            <tr>
-                <th style="width: 8%;">ID</th>
-                <th style="width: 26%;">Product</th>
-                <th style="width: 24%;">History</th>
-                <th style="width: 14%;">Price</th>
-                <th style="width: 28%;">Other / Info</th>
-            </tr>
+            <tr>{th_cells}</tr>
         </thead>
         <tbody>
-            {"".join(rows_html)}
+            {"".join(filled_rows)}
         </tbody>
     </table>
-
-    <div class="section-title">📝 Description</div>
     {desc_block}
     {print_script}
 </body>
 </html>"""
 
-def render_inline_custom_sheet_print_panel(page_title, df, description_text):
-    """Renders an inline printable sheet card directly on the page (no popup required)."""
-    doc_html = build_custom_sheet_print_html(page_title, df, description_text, auto_print=False)
-    row_count = len(df) if df is not None and not df.empty else 1
-    frame_h = min(1100, max(340, row_count * 38 + 250))
+def render_inline_custom_sheet_print_panel(
+    page_title,
+    df,
+    description_text,
+    custom_heading="",
+    custom_headers=None,
+    blank_rows_count=12,
+):
+    """Renders an inline printable sheet card directly on the page."""
+    doc_html = build_custom_sheet_print_html(
+        page_title=page_title,
+        df=df,
+        description_text=description_text,
+        custom_heading=custom_heading,
+        custom_headers=custom_headers,
+        blank_rows_count=blank_rows_count,
+        auto_print=False,
+    )
+    row_count = max(int(blank_rows_count or 0), len(df) if df is not None else 0, 6)
+    frame_h = min(1300, max(420, row_count * 34 + 260))
     html(doc_html, height=frame_h, scrolling=True)
 
 def _load_font(size_px, bold=True):
@@ -2570,11 +2572,42 @@ else:
                         st.rerun()
 
         st.markdown("---")
+        c_h1, c_h2, c_h3 = st.columns([2, 2, 1])
+        with c_h1:
+            print_custom_heading = st.text_input(
+                "✍️ Print Sheet Ki Heading (Apni marzi se likhein ya khali chhodein)",
+                value="",
+                placeholder="Yahan apni heading likhein...",
+                key=f"custom_print_heading_{active_page_id}",
+            )
+        with c_h2:
+            print_custom_cols_str = st.text_input(
+                "📋 Table Column Headings (Optional — comma se alag karein, warna khali rahenge)",
+                value="",
+                placeholder="e.g. Sr. No., Item, Qty, Rate  (ya khali chhodein)",
+                key=f"custom_print_cols_{active_page_id}",
+            )
+        with c_h3:
+            pen_blank_rows = st.number_input(
+                "🖊️ Khali Rows",
+                min_value=0,
+                max_value=30,
+                value=12,
+                step=1,
+                key=f"pen_blank_rows_{active_page_id}",
+            )
+
+        parsed_custom_headers = (
+            [col.strip() for col in print_custom_cols_str.split(",")]
+            if print_custom_cols_str.strip()
+            else ["", "", "", "", ""]
+        )
+
         desc_input = st.text_area(
             f"📝 Description ({selected_page_name})",
             value=curr_desc,
             height=140,
-            placeholder="Yahan description likhein...",
+            placeholder="Yahan description likhein (agar khali chhodengi toh print mein pen se likhne ke liye jagah aayegi)...",
             key=f"page_description_area_{active_page_id}",
         )
 
@@ -2603,6 +2636,9 @@ else:
                 page_title=selected_page_name,
                 df=live_df_for_dl,
                 description_text=desc_input,
+                custom_heading=print_custom_heading,
+                custom_headers=parsed_custom_headers,
+                blank_rows_count=int(pen_blank_rows),
                 auto_print=False,
             )
             safe_fname = selected_page_name.lower().replace(" ", "_")
@@ -2616,12 +2652,15 @@ else:
 
         if st.session_state.show_custom_sheet_print_view:
             st.markdown("---")
-            st.subheader("🖨️ Printable Sheet Preview (Table + Description)")
+            st.subheader("🖨️ Printable Sheet Preview")
             live_df_for_print = _extract_live_editor_df(active_page_id, sheet_df)
             render_inline_custom_sheet_print_panel(
                 page_title=selected_page_name,
                 df=live_df_for_print,
                 description_text=desc_input,
+                custom_heading=print_custom_heading,
+                custom_headers=parsed_custom_headers,
+                blank_rows_count=int(pen_blank_rows),
             )
 
     # --- FOLDER 1: NORMAL APP BARCODES (STORAGE, PRINT 24-STICKER, CREATE, EDIT/DELETE) ---
