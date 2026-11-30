@@ -475,11 +475,12 @@ def build_custom_sheet_print_html(
 ):
     """
     Builds a clean printable sheet with:
-      - Top header: RAUT ENTERPRISES + Date blank form line
+      - Centered header: RAUT ENTERPRISES
+      - Second line: Left side Date field + Right side Vehicle No. field
       - Optional user-defined heading (if typed)
       - Columns: Sr. No. (small), Description (large), Quantity (medium), plus any extra column with values
       - Blank rows for pen writing when empty or partially filled
-      - Clean bottom table with NO top heading line
+      - Second table with 2 rows: 1 large row + 1 small row
     """
     heading_txt = str(custom_heading if custom_heading is not None else "").strip()
     heading_html = (
@@ -544,35 +545,22 @@ def build_custom_sheet_print_html(
         sr_counter += 1
 
     lower_items = _parse_lower_rows_from_desc(description_text)
-    lower_rows_html = []
-    for item in lower_items:
-        a_txt = py_html.escape(str(item.get("col_a") or ""))
-        b_txt = py_html.escape(str(item.get("col_b") or ""))
-        c_txt = py_html.escape(str(item.get("col_c") or ""))
-        lower_rows_html.append(
-            f"""
-            <tr>
-                <td class="col-desc">{a_txt}</td>
-                <td class="col-qty">{b_txt}</td>
-                <td class="col-qty">{c_txt}</td>
-            </tr>
-            """
-        )
-    for _ in range(max(0, 6 - len(lower_rows_html))):
-        lower_rows_html.append(
-            """
-            <tr class="pen-row">
-                <td class="col-desc">&nbsp;</td>
-                <td class="col-qty">&nbsp;</td>
-                <td class="col-qty">&nbsp;</td>
-            </tr>
-            """
-        )
+    row1_txt = py_html.escape(str(lower_items[0].get("col_a") or "")) if len(lower_items) >= 1 else "&nbsp;"
+    row2_txt = py_html.escape(str(lower_items[1].get("col_a") or "")) if len(lower_items) >= 2 else "&nbsp;"
+    if not row1_txt.strip():
+        row1_txt = "&nbsp;"
+    if not row2_txt.strip():
+        row2_txt = "&nbsp;"
 
     lower_table_block = f"""
     <table class="lower-table">
         <tbody>
-            {"".join(lower_rows_html)}
+            <tr class="big-row">
+                <td>{row1_txt}</td>
+            </tr>
+            <tr class="small-row">
+                <td>{row2_txt}</td>
+            </tr>
         </tbody>
     </table>
     """
@@ -626,31 +614,39 @@ def build_custom_sheet_print_html(
             font-weight: 700;
             cursor: pointer;
         }}
-        .top-form-header {{
+        .company-brand-center {{
+            text-align: center;
+            font-size: 22px;
+            font-weight: 800;
+            letter-spacing: 0.6px;
+            color: #0f172a;
+            text-transform: uppercase;
+            margin-bottom: 8px;
+        }}
+        .sub-meta-line {{
             display: flex;
             justify-content: space-between;
             align-items: flex-end;
-            gap: 16px;
+            gap: 20px;
             border-bottom: 2px solid #334155;
             padding-bottom: 8px;
             margin-bottom: 12px;
-        }}
-        .company-brand {{
-            font-size: 21px;
-            font-weight: 800;
-            letter-spacing: 0.4px;
-            color: #0f172a;
-            text-transform: uppercase;
-        }}
-        .date-form-field {{
             font-size: 13px;
             font-weight: 700;
             color: #0f172a;
+        }}
+        .meta-field {{
             white-space: nowrap;
         }}
         .date-line {{
             display: inline-block;
             width: 130px;
+            border-bottom: 1.5px solid #334155;
+            margin-left: 4px;
+        }}
+        .vhno-line {{
+            display: inline-block;
+            width: 150px;
             border-bottom: 1.5px solid #334155;
             margin-left: 4px;
         }}
@@ -695,6 +691,15 @@ def build_custom_sheet_print_html(
             height: 34px;
             background: #ffffff;
         }}
+        .lower-table {{
+            margin-bottom: 0;
+        }}
+        .lower-table tr.big-row td {{
+            height: 78px;
+        }}
+        .lower-table tr.small-row td {{
+            height: 36px;
+        }}
         @media print {{
             body {{
                 padding: 0;
@@ -709,9 +714,10 @@ def build_custom_sheet_print_html(
     <div class="no-print-bar">
         <button type="button" class="btn-print-now" onclick="window.print()">🖨️ Print / Xerox Now</button>
     </div>
-    <div class="top-form-header">
-        <div class="company-brand">Raut Enterprises</div>
-        <div class="date-form-field">Date: <span class="date-line">&nbsp;</span></div>
+    <div class="company-brand-center">Raut Enterprises</div>
+    <div class="sub-meta-line">
+        <div class="meta-field">Date: <span class="date-line">&nbsp;</span></div>
+        <div class="meta-field">Vehicle No.: <span class="vhno-line">&nbsp;</span></div>
     </div>
     {heading_html}
     <table>
@@ -2953,7 +2959,7 @@ else:
         c_h1, c_h2 = st.columns([3, 1])
         with c_h1:
             print_custom_heading = st.text_input(
-                "✍️ Print Sheet Ki Extra Heading (Optional — Raut Enterprises & Date upar apne aap aayega)",
+                "✍️ Print Sheet Ki Extra Heading (Optional — Raut Enterprises, Date & Vehicle No. upar apne aap aayega)",
                 value="",
                 placeholder="Yahan extra heading likhein ya khali chhodein...",
                 key=f"custom_print_heading_{active_page_id}",
@@ -2969,19 +2975,21 @@ else:
             )
 
         parsed_lower = _parse_lower_rows_from_desc(curr_desc)
-        lower_df_init = pd.DataFrame(
-            parsed_lower if parsed_lower else [{"col_a": "", "col_b": "", "col_c": ""} for _ in range(6)]
-        )
+        r1_val = str(parsed_lower[0].get("col_a") or "") if len(parsed_lower) >= 1 else ""
+        r2_val = str(parsed_lower[1].get("col_a") or "") if len(parsed_lower) >= 2 else ""
+
+        lower_df_init = pd.DataFrame([
+            {"col_a": r1_val},
+            {"col_a": r2_val},
+        ])
 
         edited_lower_df = st.data_editor(
             lower_df_init,
             use_container_width=True,
-            num_rows="dynamic",
-            height=210,
+            num_rows="fixed",
+            height=120,
             column_config={
-                "col_a": st.column_config.TextColumn(""),
-                "col_b": st.column_config.TextColumn(""),
-                "col_c": st.column_config.TextColumn(""),
+                "col_a": st.column_config.TextColumn("Badi Row (1st) / Choti Row (2nd)"),
             },
             key=f"lower_blank_heading_table_{active_page_id}",
         )
@@ -2989,16 +2997,15 @@ else:
         lower_json_val = json.dumps({
             "lower_rows": [
                 {
-                    "col_a": str(r.get("col_a") or "").strip(),
-                    "col_b": str(r.get("col_b") or "").strip(),
-                    "col_c": str(r.get("col_c") or "").strip(),
-                }
-                for _, r in edited_lower_df.iterrows()
-                if any([
-                    str(r.get("col_a") or "").strip(),
-                    str(r.get("col_b") or "").strip(),
-                    str(r.get("col_c") or "").strip(),
-                ])
+                    "col_a": str(edited_lower_df.iloc[0].get("col_a") or "").strip() if len(edited_lower_df) > 0 else "",
+                    "col_b": "",
+                    "col_c": "",
+                },
+                {
+                    "col_a": str(edited_lower_df.iloc[1].get("col_a") or "").strip() if len(edited_lower_df) > 1 else "",
+                    "col_b": "",
+                    "col_c": "",
+                },
             ]
         })
 
