@@ -477,10 +477,10 @@ def build_custom_sheet_print_html(
     """
     Builds a clean printable sheet with:
       - Centered header: RAUT ENTERPRISES
-      - Second line: Left side Vehicle No. field + Right side Date field
+      - Second line: Left side longer Vehicle No. field + blank checkbox + Right side Date field
       - Optional user-defined heading (if typed)
-      - Table 1 with numbered rows (1..N) plus 1 extra bottom row where the Sr. No. cell
-        prints 'Labour Work' and the remaining cells stay open for writing.
+      - Table 1 with numbered rows (1..N) plus 1 extra bottom row where 'Labour Work'
+        prints in the Description column.
     """
     heading_txt = str(custom_heading if custom_heading is not None else "").strip()
     heading_html = (
@@ -544,11 +544,11 @@ def build_custom_sheet_print_html(
         )
         sr_counter += 1
 
-    # 1 extra row at the bottom of Table 1 with 'Labour Work' in the Sr. No. column
+    # 1 extra row at the bottom of Table 1 with 'Labour Work' in the Description column
     labour_work_row_html = f"""
             <tr class="labour-work-row">
-                <td class="col-sr col-labour-label">Labour Work</td>
-                <td class="col-desc">&nbsp;</td>
+                <td class="col-sr">{sr_counter}</td>
+                <td class="col-desc col-labour-label">Labour Work</td>
                 <td class="col-qty">&nbsp;</td>
                 {blank_ex_cells}
             </tr>
@@ -643,13 +643,24 @@ def build_custom_sheet_print_html(
             color: #0f172a;
         }}
         .meta-field {{
+            display: inline-flex;
+            align-items: flex-end;
             white-space: nowrap;
         }}
         .vhno-line {{
             display: inline-block;
-            width: 190px;
+            width: 250px;
             border-bottom: 1.5px solid #334155;
             margin-left: 4px;
+        }}
+        .vhno-checkbox {{
+            display: inline-block;
+            width: 15px;
+            height: 15px;
+            border: 1.5px solid #334155;
+            margin-left: 10px;
+            margin-bottom: 1px;
+            background: #ffffff;
         }}
         .date-line {{
             display: inline-block;
@@ -738,7 +749,7 @@ def build_custom_sheet_print_html(
     </div>
     <div class="company-brand-center">Raut Enterprises</div>
     <div class="sub-meta-line">
-        <div class="meta-field">Vehicle No.: <span class="vhno-line">&nbsp;</span></div>
+        <div class="meta-field">Vehicle No.: <span class="vhno-line">&nbsp;</span><span class="vhno-checkbox"></span></div>
         <div class="meta-field">Date: <span class="date-line">&nbsp;</span></div>
     </div>
     {heading_html}
