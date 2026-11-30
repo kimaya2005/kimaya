@@ -14,6 +14,18 @@ from streamlit.components.v1 import html
 # ---------------------------------------------------------
 DB_NAME = "raut_enterprise_permanent.db"
 
+def _ensure_vendor_columns(c):
+    c.execute("PRAGMA table_info(vendor_barcodes)")
+    existing_cols = {col[1] for col in c.fetchall()}
+    migrations = {
+        "hsn_code": "TEXT DEFAULT ''",
+        "quantity_text": "TEXT DEFAULT ''",
+        "company_name": "TEXT DEFAULT ''",
+    }
+    for col_name, col_def in migrations.items():
+        if col_name not in existing_cols:
+            c.execute(f"ALTER TABLE vendor_barcodes ADD COLUMN {col_name} {col_def}")
+
 def init_db():
     conn = sqlite3.connect(DB_NAME)
     conn.execute("PRAGMA foreign_keys = ON")
@@ -53,12 +65,16 @@ def init_db():
             net_qty TEXT DEFAULT '',
             mrp_text TEXT DEFAULT '',
             serial_code TEXT DEFAULT '',
+            hsn_code TEXT DEFAULT '',
+            quantity_text TEXT DEFAULT '',
+            company_name TEXT DEFAULT '',
             created_by TEXT DEFAULT '',
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
     """
     )
+    _ensure_vendor_columns(c)
 
     c.execute(
         """
@@ -180,6 +196,8 @@ init_db()
 def get_db_connection():
     conn = sqlite3.connect(DB_NAME)
     conn.execute("PRAGMA foreign_keys = ON")
+    _ensure_vendor_columns(conn.cursor())
+    conn.commit()
     return conn
 
 def log_activity(username, action_type, details):
@@ -310,6 +328,27 @@ def _load_font(size_px, bold=True):
     except TypeError:
         return ImageFont.load_default()
 
+def _draw_fitted_bold_text(draw, text, x, y, max_w, font_size_px, fill="#000000"):
+    """Draws bold text fitted inside max_w and returns drawn width and height."""
+    txt = str(text or "").strip()
+    if not txt or max_w <= 10:
+        return 0, 0
+    curr_size = font_size_px
+    font = _load_font(curr_size, bold=True)
+    bbox = draw.textbbox((0, 0), txt, font=font)
+    while (bbox[2] - bbox[0]) > max_w and curr_size > 14:
+        curr_size -= 2
+        font = _load_font(curr_size, bold=True)
+        bbox = draw.textbbox((0, 0), txt, font=font)
+    while (bbox[2] - bbox[0]) > max_w and len(txt) > 3:
+        txt = txt[:-1]
+        bbox = draw.textbbox((0, 0), txt + "…", font=font)
+    if txt != str(text or "").strip():
+        txt = txt + "…"
+        bbox = draw.textbbox((0, 0), txt, font=font)
+    draw.text((x, y), txt, fill=fill, font=font)
+    return bbox[2] - bbox[0], bbox[3] - bbox[1]
+
 def _render_scannable_bars_only(barcode_text, scale=4):
     """Generates clean, high-contrast Code128 bars without overlapping text."""
     writer_options = {
@@ -388,10 +427,14 @@ def generate_vendor_custom_sticker(
     net_qty="",
     mrp_text="",
     serial_code="",
+    hsn_code="",
+    quantity_text="",
+    company_name="",
 ):
     """
     Generates a clean, scannable sticker sized for 105mm x 70mm (A4-8 sheet, 2x4)
-    with manually entered barcode number and optional fields.
+    with manually entered barcode number and optional fields (HSN Code, Quantity,
+    Company Name printed in bold whenever provided).
     """
     scale = 2
     target_w = 1050 * scale
@@ -399,21 +442,33 @@ def generate_vendor_custom_sticker(
     img = Image.new("RGB", (target_w, target_h), "white")
     draw = ImageDraw.Draw(img)
 
-    font_sku = _load_font(34 * scale, bold=True)
-    font_meta = _load_font(24 * scale, bold=True)
-    font_mrp = _load_font(26 * scale, bold=True)
+    font_sku = _load_font(32 * scale, bold=True)
+    font_meta = _load_font(22 * scale, bold=True)
+    font_mrp = _load_font(24 * scale, bold=True)
     font_code = _load_font(28 * scale, bold=True)
-    font_serial = _load_font(24 * scale, bold=True)
+    font_serial = _load_font(22 * scale, bold=True)
 
-    pad_x = 32 * scale
-    y_top = 24 * scale
+    pad_x = 28 * scale
+    y_top = 18 * scale
+
+    company_clean = str(company_name or "").strip()
+    hsn_clean = str(hsn_code or "").strip()
+    qty_clean = str(quantity_text or "").strip()
+    sku_clean = str(sku_code or "").strip()
+    batch_clean = str(batch_code or "").strip()
+    net_clean = str(net_qty or "").strip()
+    mrp_raw = str(mrp_text or "").strip()
+    serial_clean = str(serial_code or "").strip()
 
     right_parts = []
-    if batch_code.strip():
-        right_parts.append(batch_code.strip())
-    if net_qty.strip():
-        right_parts.append(net_qty.strip())
-    right_str = "    ".join(right_parts)
+    if batch_clean:
+        right_parts.append(batch_clean)
+    if net_clean:
+        right_parts.append(net_clean)
+    if qty_clean:
+        qty_display = qty_clean if "qty" in qty_clean.lower() else f"Qty: {qty_clean}"
+        right_parts.append(qty_display)
+    right_str = "   ".join(right_parts)
 
     right_w = 0
     right_h = 0
@@ -421,44 +476,69 @@ def generate_vendor_custom_sticker(
         rb = draw.textbbox((0, 0), right_str, font=font_meta)
         right_w = rb[2] - rb[0]
         right_h = rb[3] - rb[1]
-        draw.text((target_w - pad_x - right_w, y_top + 5 * scale), right_str, fill="#111111", font=font_meta)
+        draw.text((target_w - pad_x - right_w, y_top + 4 * scale), right_str, fill="#000000", font=font_meta)
 
     sku_h = 0
-    if sku_code.strip():
-        max_sku_w = max(140 * scale, target_w - right_w - (pad_x * 2) - 24 * scale)
-        sku_txt = sku_code.strip().upper()
-        sb = draw.textbbox((0, 0), sku_txt, font=font_sku)
-        while sb[2] - sb[0] > max_sku_w and len(sku_txt) > 3:
-            sku_txt = sku_txt[:-1]
-            sb = draw.textbbox((0, 0), sku_txt, font=font_sku)
-        sku_h = sb[3] - sb[1]
-        draw.text((pad_x, y_top), sku_txt, fill="#111111", font=font_sku)
+    if sku_clean:
+        max_sku_w = max(140 * scale, target_w - right_w - (pad_x * 2) - 20 * scale)
+        sku_w, sku_h = _draw_fitted_bold_text(
+            draw,
+            sku_clean.upper(),
+            pad_x,
+            y_top,
+            max_sku_w,
+            32 * scale,
+            fill="#000000",
+        )
 
-    y_cursor = y_top + max(sku_h, right_h) + 16 * scale
+    y_cursor = y_top + max(sku_h, right_h) + 10 * scale
 
-    if mrp_text.strip():
-        mrp_clean = mrp_text.strip()
+    # Optional HSN Code and Company Name in BOLD when entered
+    meta_bold_parts = []
+    if hsn_clean:
+        hsn_disp = hsn_clean if "hsn" in hsn_clean.lower() else f"HSN: {hsn_clean}"
+        meta_bold_parts.append(hsn_disp.upper())
+    if company_clean:
+        meta_bold_parts.append(company_clean.upper())
+
+    if meta_bold_parts:
+        bold_line_str = "  |  ".join(meta_bold_parts)
+        _, b_h = _draw_fitted_bold_text(
+            draw,
+            bold_line_str,
+            pad_x,
+            y_cursor,
+            target_w - (pad_x * 2),
+            24 * scale,
+            fill="#000000",
+        )
+        y_cursor += b_h + 10 * scale
+
+    if mrp_raw:
+        mrp_clean = mrp_raw
         if "mrp" not in mrp_clean.lower():
             mrp_clean = f"MRP Rs. {mrp_clean} (Incl.of all taxes)"
-        mb = draw.textbbox((0, 0), mrp_clean, font=font_mrp)
-        mw = mb[2] - mb[0]
-        if mw > target_w - (pad_x * 2):
-            mrp_clean = mrp_clean[:46] + "..."
-            mb = draw.textbbox((0, 0), mrp_clean, font=font_mrp)
-        draw.text((pad_x, y_cursor), mrp_clean, fill="#111111", font=font_mrp)
-        y_cursor += (mb[3] - mb[1]) + 18 * scale
+        _, m_h = _draw_fitted_bold_text(
+            draw,
+            mrp_clean,
+            pad_x,
+            y_cursor,
+            target_w - (pad_x * 2),
+            24 * scale,
+            fill="#000000",
+        )
+        y_cursor += m_h + 12 * scale
 
-    serial_clean = serial_code.strip()
     serial_h = 0
     if serial_clean:
         ser_b = draw.textbbox((0, 0), serial_clean, font=font_serial)
-        serial_h = (ser_b[3] - ser_b[1]) + 14 * scale
+        serial_h = (ser_b[3] - ser_b[1]) + 10 * scale
 
     bc_str = str(barcode_no).strip()
     code_b = draw.textbbox((0, 0), bc_str, font=font_code)
-    code_h = (code_b[3] - code_b[1]) + 16 * scale
+    code_h = (code_b[3] - code_b[1]) + 12 * scale
 
-    bars_area_h = max(90 * scale, target_h - y_cursor - code_h - serial_h - 18 * scale)
+    bars_area_h = max(80 * scale, target_h - y_cursor - code_h - serial_h - 14 * scale)
     bars_img = _render_scannable_bars_only(bc_str, scale=scale)
     bw, bh = bars_img.size
 
@@ -474,19 +554,26 @@ def generate_vendor_custom_sticker(
 
     code_w = code_b[2] - code_b[0]
     code_x = max(pad_x, (target_w - code_w) // 2)
-    code_y = bc_y + new_bh + 10 * scale
-    draw.text((code_x, code_y), bc_str, fill="#111111", font=font_code)
+    code_y = bc_y + new_bh + 6 * scale
+    draw.text((code_x, code_y), bc_str, fill="#000000", font=font_code)
 
     if serial_clean:
+        ser_y = min(
+            target_h - serial_h - 8 * scale,
+            code_y + (code_b[3] - code_b[1]) + 8 * scale,
+        )
         ser_b = draw.textbbox((0, 0), serial_clean, font=font_serial)
         sw = ser_b[2] - ser_b[0]
-        if sw > target_w - (pad_x * 2):
-            serial_clean = serial_clean[:42] + "..."
-            ser_b = draw.textbbox((0, 0), serial_clean, font=font_serial)
-            sw = ser_b[2] - ser_b[0]
         ser_x = max(pad_x, (target_w - sw) // 2)
-        ser_y = min(target_h - (ser_b[3] - ser_b[1]) - 16 * scale, code_y + (code_b[3] - code_b[1]) + 12 * scale)
-        draw.text((ser_x, ser_y), serial_clean, fill="#111111", font=font_serial)
+        _draw_fitted_bold_text(
+            draw,
+            serial_clean,
+            ser_x,
+            ser_y,
+            target_w - (pad_x * 2),
+            22 * scale,
+            fill="#000000",
+        )
 
     final_img = img.resize((target_w // scale, target_h // scale), Image.Resampling.LANCZOS)
     out_io = BytesIO()
@@ -502,7 +589,7 @@ def build_a4_8_grid_html(slots_8, top_offset_mm=8.5, left_offset_mm=0.0, auto_pr
         if slot:
             cells_html.append(
                 f"""
-                <div class="label-cell">
+                <div class="label-cell active">
                     <img src="data:image/png;base64,{slot['b64']}" />
                 </div>
                 """
@@ -551,6 +638,7 @@ def build_a4_8_grid_html(slots_8, top_offset_mm=8.5, left_offset_mm=0.0, auto_pr
                 width: 210mm;
                 height: 280mm;
                 margin: {top_offset_mm}mm 0 0 {left_offset_mm}mm;
+                border: 1px solid #cbd5e1;
                 background: white;
                 display: grid;
                 grid-template-columns: repeat(2, 105mm);
@@ -566,6 +654,9 @@ def build_a4_8_grid_html(slots_8, top_offset_mm=8.5, left_offset_mm=0.0, auto_pr
                 justify-content: center;
                 align-items: center;
                 padding: 1mm;
+            }}
+            .label-cell.active {{
+                border: 1.5px solid #334155;
             }}
             .label-cell img {{
                 width: 103mm;
@@ -2659,16 +2750,23 @@ else:
             with st.form("vendor_custom_barcode_form"):
                 v_barcode = st.text_input(
                     "Barcode Number (Manual Entry)",
-                    placeholder="e.g. 8905253127653",
+                    placeholder="e.g. MIU801267 ya 8905253127653",
                 )
                 c1, c2 = st.columns(2)
                 with c1:
-                    v_sku = st.text_input("Model / SKU Code (Optional)", placeholder="e.g. NN8976SL10W")
-                    v_batch = st.text_input("Batch / Lot Code (Optional)", placeholder="e.g. 8DJ720")
+                    v_sku = st.text_input("Model / SKU Code (Optional)", placeholder="e.g. 20240808PY52")
+                    v_hsn = st.text_input("HSN Code (Optional — Bold Print)", placeholder="e.g. 8536")
+                    v_company = st.text_input("Company Name (Optional — Bold Print)", placeholder="e.g. Raut Enterprise")
                 with c2:
-                    v_net = st.text_input("Net Qty (Optional)", placeholder="e.g. Net : 01 N")
+                    v_qty = st.text_input("Quantity (Optional — Bold Print)", placeholder="e.g. 10 PCS")
+                    v_batch = st.text_input("Batch / Lot Code (Optional)", placeholder="e.g. P0197")
+                    v_net = st.text_input("Net Qty / Code (Optional)", placeholder="e.g. 1 ya Net : 01 N")
+
+                c3, c4 = st.columns(2)
+                with c3:
                     v_mrp = st.text_input("MRP / Price Info (Optional)", placeholder="e.g. MRP Rs. 775.00 (Incl.of all taxes)")
-                v_serial = st.text_input("Serial / Extra Code (Optional)", placeholder="e.g. w 1801AJWH302983JX.T")
+                with c4:
+                    v_serial = st.text_input("Serial / Extra Code (Optional)", placeholder="e.g. w 1801AJWH302983JX.T")
 
                 b_col1, b_col2 = st.columns(2)
                 with b_col1:
@@ -2686,8 +2784,11 @@ else:
                             net_qty=v_net,
                             mrp_text=v_mrp,
                             serial_code=v_serial,
+                            hsn_code=v_hsn,
+                            quantity_text=v_qty,
+                            company_name=v_company,
                         )
-                        label_title = v_sku.strip() or clean_bc
+                        label_title = v_company.strip() or v_sku.strip() or clean_bc
                         b64_str = base64.b64encode(sticker_io.getvalue()).decode("utf-8")
 
                         saved_id = None
@@ -2697,8 +2798,9 @@ else:
                             c.execute(
                                 """
                                 INSERT INTO vendor_barcodes
-                                (barcode_no, sku_code, batch_code, net_qty, mrp_text, serial_code, created_by, updated_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                                (barcode_no, sku_code, batch_code, net_qty, mrp_text, serial_code,
+                                 hsn_code, quantity_text, company_name, created_by, updated_at)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                                 """,
                                 (
                                     clean_bc,
@@ -2707,6 +2809,9 @@ else:
                                     v_net.strip(),
                                     v_mrp.strip(),
                                     v_serial.strip(),
+                                    v_hsn.strip(),
+                                    v_qty.strip(),
+                                    v_company.strip(),
                                     st.session_state.username,
                                 ),
                             )
@@ -2764,7 +2869,7 @@ else:
         with tab_folder:
             st.subheader("📁 Saved Vendor Barcodes Folder")
             v_search = st.text_input(
-                "🔍 Search Vendor Folder (Barcode No, SKU, Batch, MRP, Serial)...",
+                "🔍 Search Vendor Folder (Barcode No, SKU, HSN, Qty, Company, Batch, MRP, Serial)...",
                 "",
                 key="vendor_folder_search",
             ).strip().lower()
@@ -2793,7 +2898,8 @@ else:
             conn = get_db_connection()
             v_df = pd.read_sql_query(
                 """
-                SELECT id, barcode_no, sku_code, batch_code, net_qty, mrp_text, serial_code, created_by, updated_at
+                SELECT id, barcode_no, sku_code, batch_code, net_qty, mrp_text, serial_code,
+                       hsn_code, quantity_text, company_name, created_by, updated_at
                 FROM vendor_barcodes
                 ORDER BY id DESC
                 """,
@@ -2808,6 +2914,9 @@ else:
                     | v_df["batch_code"].astype(str).str.lower().str.contains(v_search, na=False)
                     | v_df["mrp_text"].astype(str).str.lower().str.contains(v_search, na=False)
                     | v_df["serial_code"].astype(str).str.lower().str.contains(v_search, na=False)
+                    | v_df["hsn_code"].astype(str).str.lower().str.contains(v_search, na=False)
+                    | v_df["quantity_text"].astype(str).str.lower().str.contains(v_search, na=False)
+                    | v_df["company_name"].astype(str).str.lower().str.contains(v_search, na=False)
                 ]
 
             if v_df.empty:
@@ -2823,6 +2932,9 @@ else:
                     net_val = str(r["net_qty"] or "")
                     mrp_val = str(r["mrp_text"] or "")
                     ser_val = str(r["serial_code"] or "")
+                    hsn_val = str(r["hsn_code"] or "")
+                    qty_val = str(r["quantity_text"] or "")
+                    comp_val = str(r["company_name"] or "")
 
                     s_io = generate_vendor_custom_sticker(
                         barcode_no=bc_val,
@@ -2831,9 +2943,12 @@ else:
                         net_qty=net_val,
                         mrp_text=mrp_val,
                         serial_code=ser_val,
+                        hsn_code=hsn_val,
+                        quantity_text=qty_val,
+                        company_name=comp_val,
                     )
                     b64_val = base64.b64encode(s_io.getvalue()).decode("utf-8")
-                    disp_title = sku_val or bc_val
+                    disp_title = comp_val or sku_val or bc_val
                     label_str = f"#{rid} | {disp_title} (Barcode: {bc_val})"
                     v_options[label_str] = rid
                     v_items_by_id[rid] = {
@@ -2845,6 +2960,9 @@ else:
                         "net": net_val,
                         "mrp": mrp_val,
                         "serial": ser_val,
+                        "hsn": hsn_val,
+                        "qty": qty_val,
+                        "company": comp_val,
                         "b64": b64_val,
                     }
 
@@ -2857,9 +2975,9 @@ else:
                 sel_v_item = v_items_by_id[sel_v_id]
 
                 st.write(
-                    f"**Barcode:** `{sel_v_item['barcode']}` | **SKU:** {sel_v_item['sku'] or '-'} | "
-                    f"**Batch:** {sel_v_item['batch'] or '-'} | **Net Qty:** {sel_v_item['net'] or '-'} | "
-                    f"**MRP:** {sel_v_item['mrp'] or '-'}"
+                    f"**Barcode:** `{sel_v_item['barcode']}` | **Company:** {sel_v_item['company'] or '-'} | "
+                    f"**HSN:** {sel_v_item['hsn'] or '-'} | **Qty:** {sel_v_item['qty'] or '-'} | "
+                    f"**SKU:** {sel_v_item['sku'] or '-'} | **MRP:** {sel_v_item['mrp'] or '-'}"
                 )
 
                 col_f1, col_f2 = st.columns(2)
@@ -2910,7 +3028,8 @@ else:
             conn = get_db_connection()
             ed_v_df = pd.read_sql_query(
                 """
-                SELECT id, barcode_no, sku_code, batch_code, net_qty, mrp_text, serial_code
+                SELECT id, barcode_no, sku_code, batch_code, net_qty, mrp_text, serial_code,
+                       hsn_code, quantity_text, company_name
                 FROM vendor_barcodes
                 ORDER BY id DESC
                 """,
@@ -2922,7 +3041,7 @@ else:
                 st.info("Edit ya delete karne ke liye vendor folder mein koi record nahi hai.")
             else:
                 ed_map = {
-                    f"#{int(r['id'])} — {r['sku_code'] or r['barcode_no']} ({r['barcode_no']})": int(r["id"])
+                    f"#{int(r['id'])} — {r['company_name'] or r['sku_code'] or r['barcode_no']} ({r['barcode_no']})": int(r["id"])
                     for _, r in ed_v_df.iterrows()
                 }
                 chosen_ed_label = st.selectbox(
@@ -2938,11 +3057,17 @@ else:
                     uc1, uc2 = st.columns(2)
                     with uc1:
                         upd_sku = st.text_input("Model / SKU Code", value=str(curr_v["sku_code"] or ""))
-                        upd_batch = st.text_input("Batch / Lot Code", value=str(curr_v["batch_code"] or ""))
+                        upd_hsn = st.text_input("HSN Code (Optional — Bold Print)", value=str(curr_v["hsn_code"] or ""))
+                        upd_company = st.text_input("Company Name (Optional — Bold Print)", value=str(curr_v["company_name"] or ""))
                     with uc2:
-                        upd_net = st.text_input("Net Qty", value=str(curr_v["net_qty"] or ""))
+                        upd_qty = st.text_input("Quantity (Optional — Bold Print)", value=str(curr_v["quantity_text"] or ""))
+                        upd_batch = st.text_input("Batch / Lot Code", value=str(curr_v["batch_code"] or ""))
+                        upd_net = st.text_input("Net Qty / Code", value=str(curr_v["net_qty"] or ""))
+                    uc3, uc4 = st.columns(2)
+                    with uc3:
                         upd_mrp = st.text_input("MRP / Price Info", value=str(curr_v["mrp_text"] or ""))
-                    upd_ser = st.text_input("Serial / Extra Code", value=str(curr_v["serial_code"] or ""))
+                    with uc4:
+                        upd_ser = st.text_input("Serial / Extra Code", value=str(curr_v["serial_code"] or ""))
 
                     u_btn, d_btn = st.columns(2)
                     with u_btn:
@@ -2961,7 +3086,8 @@ else:
                                 """
                                 UPDATE vendor_barcodes
                                 SET barcode_no = ?, sku_code = ?, batch_code = ?, net_qty = ?,
-                                    mrp_text = ?, serial_code = ?, updated_at = CURRENT_TIMESTAMP
+                                    mrp_text = ?, serial_code = ?, hsn_code = ?, quantity_text = ?,
+                                    company_name = ?, updated_at = CURRENT_TIMESTAMP
                                 WHERE id = ?
                                 """,
                                 (
@@ -2971,6 +3097,9 @@ else:
                                     upd_net.strip(),
                                     upd_mrp.strip(),
                                     upd_ser.strip(),
+                                    upd_hsn.strip(),
+                                    upd_qty.strip(),
+                                    upd_company.strip(),
                                     chosen_ed_id,
                                 ),
                             )
